@@ -5,6 +5,7 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Process
 import com.tinyflow.app.data.SnippetEntity
 import com.tinyflow.app.data.VocabularyEntity
 import kotlinx.coroutines.CancellationException
@@ -12,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +24,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 data class DictationResult(
@@ -34,13 +37,17 @@ data class DictationResult(
 )
 
 /**
- * Low-latency, on-device streaming speech engine backed by Telegram's TinyASR v10.
+ * High-accuracy, zero-drop on-device streaming + full-context speech engine
+ * backed directly by Telegram's official TinyASR v10 (Hugging Face models).
  *
- * - Keeps the loaded TinyASR pack & tinylid model warm in RAM between dictations.
- * - Captures 16 kHz mono PCM16, converts to float[-1, 1], and streams chunks directly
- *   into tinyasr_session_push with live RMS levels for the glassmorphic waveform pill.
- * - Applies Dictionary context biasing, tinylid auto-detection, tinypar paragraphs,
- *   Snippet voice triggers, and LocalDictationRefiner formatting.
+ * Key architecture guarantees:
+ * 1. Dedicated THREAD_PRIORITY_AUDIO capture thread with a large 1.5s hardware buffer
+ *    feeding an unbounded Channel so TinyASR re-decodes NEVER drop microphone audio.
+ * 2. Live streaming preview via tinyasr_session_push while speaking.
+ * 3. Optional full-context second pass via tinyasr_file_* (beam=4) with 0.35s tail silence
+ *    on the complete clean recording for Telegram-grade accuracy.
+ * 4. Strict language isolation: never passes sibling pack languages (like ru/uk inside
+ *    en-ru-uk.tzf) to tinylid unless the user explicitly downloaded them.
  */
 class TinyAsrEngine(
     private val context: Context,
@@ -55,15 +62,19 @@ class TinyAsrEngine(
     private var loadedLidHandle: Long = 0L
     private var activeSessionHandle: Long = 0L
 
-    private var recordJob: Job? = null
+    private var captureThread: Thread? = null
+    private var streamJob: Job? = null
+    private var audioQueue: Channel<FloatArray>? = null
     private var audioRecord: AudioRecord? = null
+
     private val fullAudioChunks = ArrayList<FloatArray>()
     private var recordedSamples = 0
+    private var peakSample = 0f
     private var startTimeMs = 0L
 
     private val committedWords = mutableListOf<JsonWord>()
     private var partialText: String = ""
-    private var lastDetectedLang: String = "en"
+    private var activeLangCode: String = "en"
 
     private val _liveAmplitude = MutableStateFlow(0f)
     val liveAmplitude: StateFlow<Float> = _liveAmplitude.asStateFlow()
@@ -82,9 +93,6 @@ class TinyAsrEngine(
 
     data class JsonWord(val text: String, val join: Boolean)
 
-    val isNativeReady: Boolean
-        get() = TinyAsrNative.isAvailable && modelManager.hasRequiredHelpers() && modelManager.hasAnySpeechPack()
-
     fun currentVersion(): Int = modelManager.libVersion
 
     private suspend fun ensureModelsLoaded(
@@ -93,7 +101,7 @@ class TinyAsrEngine(
         usePara: Boolean,
     ): Boolean = nativeLock.withLock {
         if (!TinyAsrNative.isAvailable) {
-            _engineStatus.value = "Native TinyASR library not loaded"
+            _engineStatus.value = "Native TinyASR library missing"
             return@withLock false
         }
         val vadFile = modelManager.helperFile("silero-vad") ?: run {
@@ -101,7 +109,7 @@ class TinyAsrEngine(
             return@withLock false
         }
         val pack = modelManager.getPackForLanguage(targetLang) ?: run {
-            _engineStatus.value = "No pack found for $targetLang"
+            _engineStatus.value = "No pack for $targetLang"
             return@withLock false
         }
         if (!modelManager.isFileReady(pack.fileName, pack.version)) {
@@ -111,13 +119,14 @@ class TinyAsrEngine(
 
         val paraFile = if (usePara) modelManager.helperFile("tinypar") else null
         val tzfFile = modelManager.getFile(pack.fileName)
+        val sizeMb = tzfFile.length() / (1024 * 1024)
 
         if (loadedModelHandle == 0L || loadedPackFile != pack.fileName || loadedParaEnabled != (paraFile != null)) {
             if (loadedModelHandle != 0L) {
                 TinyAsrNative.nativeFreeModel(loadedModelHandle)
                 loadedModelHandle = 0L
             }
-            _engineStatus.value = "Loading ${pack.fileName.removeSuffix(".tzf")}…"
+            _engineStatus.value = "Loading ${pack.fileName} (${sizeMb} MB)…"
             val handle = runCatching {
                 TinyAsrNative.nativeLoadModel(
                     tzfPath = tzfFile.absolutePath,
@@ -146,7 +155,7 @@ class TinyAsrEngine(
             }
         }
 
-        _engineStatus.value = "TinyASR v${TinyAsrNative.nativeVersion()} · ${pack.fileName.removeSuffix(".tzf")}"
+        _engineStatus.value = "TinyASR v${TinyAsrNative.nativeVersion()} · ${pack.fileName} (${sizeMb}MB)"
         true
     }
 
@@ -161,7 +170,7 @@ class TinyAsrEngine(
         if (_isRecording.value) return@withContext true
 
         val initialLang = resolveStartLanguage(preferredLanguage, fallbackLanguage)
-        lastDetectedLang = initialLang
+        activeLangCode = initialLang
         _activeLanguage.value = initialLang
 
         val loaded = ensureModelsLoaded(initialLang, threads, usePara)
@@ -169,10 +178,15 @@ class TinyAsrEngine(
 
         committedWords.clear()
         partialText = ""
-        fullAudioChunks.clear()
+        synchronized(fullAudioChunks) { fullAudioChunks.clear() }
         recordedSamples = 0
+        peakSample = 0f
         _livePartial.value = ""
         _liveAmplitude.value = 0f
+
+        val ctxTitle = dictionaryTerms.takeIf { it.isNotEmpty() }
+            ?.joinToString(" ") { it.term }
+            ?.take(1200)
 
         nativeLock.withLock {
             if (activeSessionHandle != 0L) {
@@ -186,12 +200,11 @@ class TinyAsrEngine(
                 lowCpu = 0,
             )
             if (session == 0L) {
-                _engineStatus.value = "Could not start session for $initialLang"
+                _engineStatus.value = "Session init failed for $initialLang"
                 return@withContext false
             }
-            if (dictionaryTerms.isNotEmpty()) {
-                val ctxWords = dictionaryTerms.joinToString(" ") { it.term }.take(1500)
-                TinyAsrNative.nativeSessionSetContext(session, ctxWords, null, null, 1.8f)
+            if (!ctxTitle.isNullOrBlank()) {
+                TinyAsrNative.nativeSessionSetContext(session, ctxTitle, null, null, 1.5f)
             }
             activeSessionHandle = session
         }
@@ -200,14 +213,16 @@ class TinyAsrEngine(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(CHUNK_SAMPLES * 4)
+        )
+        // Large 1.5-second hardware ring buffer prevents ANY frame loss
+        val bufferSize = maxOf(minBuf * 4, SAMPLE_RATE * 3)
 
         val recorder = AudioRecord(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
-            minBuf,
+            bufferSize,
         )
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
@@ -215,140 +230,90 @@ class TinyAsrEngine(
             return@withContext false
         }
 
+        val queue = Channel<FloatArray>(capacity = Channel.UNLIMITED)
+        audioQueue = queue
         audioRecord = recorder
         recorder.startRecording()
         startTimeMs = System.currentTimeMillis()
         _isRecording.value = true
 
-        val autoMode = preferredLanguage.equals("auto", ignoreCase = true)
-        val candidates = modelManager.getDownloadedLanguageCodes()
-        var nextLidCheckSec = 1
-
-        recordJob = scope.launch {
+        // 1) Dedicated high-priority audio capture thread (NEVER blocks on TinyASR inference!)
+        captureThread = Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
             val pcm16 = ShortArray(CHUNK_SAMPLES)
-            val pcmF = FloatArray(CHUNK_SAMPLES)
-            var lidConfirmed = !autoMode
+            while (_isRecording.value) {
+                val read = recorder.read(pcm16, 0, pcm16.size)
+                if (read <= 0) continue
 
+                var sumSq = 0.0
+                var localPeak = 0f
+                val chunk = FloatArray(read)
+                for (i in 0 until read) {
+                    val v = pcm16[i] / 32768.0f
+                    chunk[i] = v
+                    sumSq += (v * v)
+                    val av = abs(v)
+                    if (av > localPeak) localPeak = av
+                }
+                if (localPeak > peakSample) peakSample = localPeak
+                val rms = sqrt(sumSq / read).toFloat()
+                _liveAmplitude.value = (rms * 5.0f).coerceIn(0f, 1f)
+
+                synchronized(fullAudioChunks) {
+                    fullAudioChunks.add(chunk)
+                    recordedSamples += read
+                }
+                queue.trySend(chunk)
+            }
+            queue.close()
+        }, "TinyFlow-AudioCapture").apply { start() }
+
+        // 2) Streaming consumer coroutine (live partial words only)
+        streamJob = scope.launch {
             try {
-                while (isActive && _isRecording.value) {
-                    val read = recorder.read(pcm16, 0, pcm16.size)
-                    if (read <= 0) continue
-
-                    var sumSq = 0.0
-                    val chunkCopy = FloatArray(read)
-                    for (i in 0 until read) {
-                        val v = pcm16[i] / 32768.0f
-                        pcmF[i] = v
-                        chunkCopy[i] = v
-                        sumSq += (v * v)
-                    }
-                    val rms = sqrt(sumSq / read).toFloat()
-                    _liveAmplitude.value = (rms * 5.2f).coerceIn(0f, 1f)
-
-                    synchronized(fullAudioChunks) {
-                        fullAudioChunks.add(chunkCopy)
-                        recordedSamples += read
-                    }
-
-                    // Streaming push to TinyASR
+                for (chunk in queue) {
+                    if (!isActive) break
                     val eventsJson = nativeLock.withLock {
                         val s = activeSessionHandle
-                        if (s != 0L) TinyAsrNative.nativeSessionPush(s, chunkCopy, read) else "[]"
+                        if (s != 0L) TinyAsrNative.nativeSessionPush(s, chunk, chunk.size) else "[]"
                     }
                     applyEvents(eventsJson)
-
-                    // Optional progressive tinylid re-check at 1s, 2s, 5s, 10s
-                    val sec = recordedSamples / SAMPLE_RATE
-                    if (!lidConfirmed && autoMode && candidates.size > 1 && loadedLidHandle != 0L && sec >= nextLidCheckSec) {
-                        val minProb = when {
-                            sec >= 5 -> 0.60f
-                            sec >= 2 -> 0.75f
-                            else -> 0.85f
-                        }
-                        val audioSnapshot = snapshotAudio()
-                        val probArr = FloatArray(1)
-                        val detected = nativeLock.withLock {
-                            if (loadedLidHandle != 0L) {
-                                TinyAsrNative.nativeLidDetect(
-                                    lidHandle = loadedLidHandle,
-                                    pcm = audioSnapshot,
-                                    length = audioSnapshot.size,
-                                    candidates = candidates.joinToString(","),
-                                    outProb = probArr,
-                                )
-                            } else null
-                        }
-                        if (detected != null && probArr[0] >= minProb) {
-                            lidConfirmed = true
-                            if (!detected.equals(lastDetectedLang, ignoreCase = true)) {
-                                switchLanguageAndReplay(detected, threads, usePara, dictionaryTerms, audioSnapshot)
-                            }
-                        }
-                        nextLidCheckSec = when (nextLidCheckSec) {
-                            1 -> 2
-                            2 -> 5
-                            5 -> 10
-                            else -> Int.MAX_VALUE
-                        }
-                    }
                 }
             } catch (_: CancellationException) {
-                // normal cancel
+                // normal cancellation
             }
         }
         true
     }
 
-    private suspend fun switchLanguageAndReplay(
-        newLang: String,
-        threads: Int,
-        usePara: Boolean,
-        dictionaryTerms: List<VocabularyEntity>,
-        audioSoFar: FloatArray,
-    ) {
-        if (!ensureModelsLoaded(newLang, threads, usePara)) return
-        lastDetectedLang = newLang
-        _activeLanguage.value = newLang
-
-        val json = nativeLock.withLock {
-            if (activeSessionHandle != 0L) {
-                TinyAsrNative.nativeSessionFree(activeSessionHandle)
-            }
-            val s = TinyAsrNative.nativeSessionNew(loadedModelHandle, newLang, 4, 0)
-            activeSessionHandle = s
-            if (s != 0L) {
-                if (dictionaryTerms.isNotEmpty()) {
-                    val ctx = dictionaryTerms.joinToString(" ") { it.term }.take(1500)
-                    TinyAsrNative.nativeSessionSetContext(s, ctx, null, null, 1.8f)
-                }
-                TinyAsrNative.nativeSessionPush(s, audioSoFar, audioSoFar.size)
-            } else "[]"
-        }
-        committedWords.clear()
-        partialText = ""
-        applyEvents(json)
-    }
-
     suspend fun stopAndTranscribe(
+        preferredLanguage: String,
         styleId: String,
         autoPunctuation: Boolean,
         smartFormatting: Boolean,
         usePara: Boolean,
+        fullContextPass: Boolean,
+        threads: Int,
         snippets: List<SnippetEntity>,
         dictionaryTerms: List<VocabularyEntity>,
     ): DictationResult = withContext(Dispatchers.IO) {
         _isRecording.value = false
         _liveAmplitude.value = 0f
 
-        recordJob?.cancel()
-        recordJob?.join()
-        recordJob = null
+        // Wait for capture thread to stop & flush final audio chunk
+        captureThread?.join(1500)
+        captureThread = null
 
         runCatching { audioRecord?.stop() }
         runCatching { audioRecord?.release() }
         audioRecord = null
 
         val durationSec = ((System.currentTimeMillis() - startTimeMs) / 1000L).toInt().coerceAtLeast(1)
+
+        // Drain streaming session
+        streamJob?.join()
+        streamJob = null
+        audioQueue = null
 
         val finishJson = nativeLock.withLock {
             val s = activeSessionHandle
@@ -360,26 +325,86 @@ class TinyAsrEngine(
             out
         }
         applyEvents(finishJson)
+        val streamingTranscript = joinWords(committedWords).ifBlank { partialText }.trim()
 
-        val rawTranscript = joinWords(committedWords).ifBlank { partialText }.trim()
+        // Complete clean audio + 0.35s tail silence for accurate final word boundary
+        val fullPcm = snapshotAudioWithTailSilence(tailSamples = 5600)
+
+        // Auto-detect language ONLY from languages the user explicitly chose (never sibling pack langs!)
+        var finalLang = activeLangCode
+        val explicitLangs = modelManager.getUserChosenLanguages()
+        if (preferredLanguage.equals("auto", ignoreCase = true) && explicitLangs.size > 1 && fullPcm.size > SAMPLE_RATE) {
+            val probArr = FloatArray(1)
+            val detected = nativeLock.withLock {
+                if (loadedLidHandle != 0L) {
+                    TinyAsrNative.nativeLidDetect(
+                        lidHandle = loadedLidHandle,
+                        pcm = fullPcm,
+                        length = fullPcm.size.coerceAtMost(SAMPLE_RATE * 30),
+                        candidates = explicitLangs.joinToString(","),
+                        outProb = probArr,
+                    )
+                } else null
+            }
+            val minProb = if (fullPcm.size >= SAMPLE_RATE * 5) 0.60f else 0.72f
+            if (detected != null && probArr[0] >= minProb) {
+                finalLang = detected
+                activeLangCode = detected
+                _activeLanguage.value = detected
+            }
+        }
+
+        // Run REAL full-context beam=4 file pass on the complete un-dropped audio!
+        var rawTranscript = streamingTranscript
+        if (fullContextPass && fullPcm.size > 3200 && fullPcm.size <= SAMPLE_RATE * 120) {
+            val ready = ensureModelsLoaded(finalLang, threads, usePara)
+            if (ready) {
+                val ctxTitle = dictionaryTerms.takeIf { it.isNotEmpty() }
+                    ?.joinToString(" ") { it.term }
+                    ?.take(1200)
+                val fullJson = nativeLock.withLock {
+                    if (loadedModelHandle != 0L) {
+                        TinyAsrNative.nativeTranscribeFull(
+                            modelHandle = loadedModelHandle,
+                            lang = finalLang,
+                            pcm = fullPcm,
+                            length = fullPcm.size,
+                            contextTitle = ctxTitle,
+                            contextScore = 1.5f,
+                            beam = 4,
+                        )
+                    } else "[]"
+                }
+                val parsed = parseFullFileJson(fullJson)
+                if (parsed.isNotBlank()) {
+                    rawTranscript = parsed
+                }
+            }
+        }
+
         val withDictionary = applyDictionaryCorrections(rawTranscript, dictionaryTerms)
         val withSnippets = applySnippets(withDictionary, snippets)
-        val refined = LocalDictationRefiner.refine(
-            rawText = withSnippets,
-            styleId = styleId,
-            autoPunctuation = autoPunctuation,
-            smartFormatting = smartFormatting,
-            splitParagraphs = usePara,
-        )
+        val refined = if (styleId.equals("style-raw", ignoreCase = true)) {
+            withSnippets.trim()
+        } else {
+            LocalDictationRefiner.refine(
+                rawText = withSnippets,
+                styleId = styleId,
+                autoPunctuation = autoPunctuation,
+                smartFormatting = smartFormatting,
+                splitParagraphs = usePara,
+            )
+        }
 
         val words = refined.split(Regex("\\s+")).count { it.isNotBlank() }
+        val passLabel = if (fullContextPass) "2-pass" else "live"
         DictationResult(
             rawText = rawTranscript,
             refinedText = refined,
-            detectedLanguage = lastDetectedLang,
+            detectedLanguage = finalLang,
             durationSec = durationSec,
             wordCount = words,
-            engineLabel = "TinyASR v${currentVersion()} · ${lastDetectedLang.uppercase()}",
+            engineLabel = "TinyASR v${currentVersion()} · ${finalLang.uppercase()} ($passLabel)",
         )
     }
 
@@ -387,9 +412,13 @@ class TinyAsrEngine(
         _isRecording.value = false
         _liveAmplitude.value = 0f
         _livePartial.value = ""
-        recordJob?.cancel()
-        recordJob?.join()
-        recordJob = null
+        captureThread?.join(800)
+        captureThread = null
+        streamJob?.cancel()
+        streamJob?.join()
+        streamJob = null
+        audioQueue?.close()
+        audioQueue = null
 
         runCatching { audioRecord?.stop() }
         runCatching { audioRecord?.release() }
@@ -425,7 +454,7 @@ class TinyAsrEngine(
     }
 
     private fun resolveStartLanguage(preferred: String, fallback: String): String {
-        val downloaded = modelManager.getDownloadedLanguageCodes()
+        val explicit = modelManager.getUserChosenLanguages()
         if (preferred.isNotBlank() && !preferred.equals("auto", ignoreCase = true)) {
             if (modelManager.getPackForLanguage(preferred)?.let {
                     modelManager.isFileReady(it.fileName, it.version)
@@ -434,23 +463,40 @@ class TinyAsrEngine(
                 return preferred
             }
         }
-        if (fallback.isNotBlank() && downloaded.any { it.equals(fallback, ignoreCase = true) }) {
+        if (fallback.isNotBlank() && explicit.any { it.equals(fallback, ignoreCase = true) }) {
             return fallback
         }
-        return downloaded.firstOrNull() ?: "en"
+        return explicit.firstOrNull() ?: modelManager.getDownloadedLanguageCodes().firstOrNull() ?: "en"
     }
 
-    private fun snapshotAudio(): FloatArray = synchronized(fullAudioChunks) {
-        val total = fullAudioChunks.sumOf { it.size }.coerceAtMost(SAMPLE_RATE * 30)
-        val out = FloatArray(total)
+    private fun snapshotAudioWithTailSilence(tailSamples: Int): FloatArray = synchronized(fullAudioChunks) {
+        val total = fullAudioChunks.sumOf { it.size }
+        val out = FloatArray(total + tailSamples)
         var pos = 0
         for (chunk in fullAudioChunks) {
-            val copyLen = chunk.size.coerceAtMost(total - pos)
-            if (copyLen <= 0) break
-            System.arraycopy(chunk, 0, out, pos, copyLen)
-            pos += copyLen
+            System.arraycopy(chunk, 0, out, pos, chunk.size)
+            pos += chunk.size
         }
         out
+    }
+
+    private fun parseFullFileJson(jsonStr: String): String {
+        if (jsonStr.isBlank() || jsonStr == "[]") return ""
+        return runCatching {
+            val pieces = JSONArray(jsonStr)
+            val allWords = mutableListOf<JsonWord>()
+            for (i in 0 until pieces.length()) {
+                val piece = pieces.optJSONArray(i) ?: continue
+                if (allWords.isNotEmpty()) {
+                    val lastText = allWords.last().text
+                    if (!lastText.endsWith("\n")) {
+                        allWords.add(JsonWord(" ", join = true))
+                    }
+                }
+                allWords.addAll(parseWords(piece))
+            }
+            joinWords(allWords).replace(Regex(" {2,}"), " ").trim()
+        }.getOrDefault("")
     }
 
     private fun applyEvents(jsonStr: String) {
@@ -461,14 +507,12 @@ class TinyAsrEngine(
                 val ev = arr.getJSONObject(i)
                 when (ev.optString("type")) {
                     "commit" -> {
-                        val words = parseWords(ev.optJSONArray("words"))
-                        committedWords.addAll(words)
+                        committedWords.addAll(parseWords(ev.optJSONArray("words")))
                         partialText = ""
                     }
                     "replace" -> {
-                        val words = parseWords(ev.optJSONArray("words"))
                         committedWords.clear()
-                        committedWords.addAll(words)
+                        committedWords.addAll(parseWords(ev.optJSONArray("words")))
                         partialText = ""
                     }
                     "partial" -> {
@@ -491,12 +535,7 @@ class TinyAsrEngine(
         return buildList {
             for (i in 0 until arr.length()) {
                 val obj: JSONObject = arr.optJSONObject(i) ?: continue
-                add(
-                    JsonWord(
-                        text = obj.optString("text"),
-                        join = obj.optBoolean("join", false),
-                    )
-                )
+                add(JsonWord(obj.optString("text"), obj.optBoolean("join", false)))
             }
         }
     }
@@ -541,6 +580,6 @@ class TinyAsrEngine(
 
     companion object {
         const val SAMPLE_RATE = 16000
-        const val CHUNK_SAMPLES = 1600 // 100 ms chunks for crisp live feedback
+        const val CHUNK_SAMPLES = 1600 // 100 ms chunks
     }
 }

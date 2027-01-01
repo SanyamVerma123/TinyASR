@@ -46,6 +46,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.lang.ref.WeakReference
 import kotlin.math.abs
 import kotlin.math.sin
 
@@ -88,6 +89,7 @@ class TinyFlowVoiceImeService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = WeakReference(this)
         modelManager = TinyAsrModelManager(this)
         asrEngine = TinyAsrEngine(this, modelManager)
         db = TinyFlowDatabase.getInstance(this)
@@ -115,9 +117,25 @@ class TinyFlowVoiceImeService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        if (activeInstance?.get() === this) activeInstance = null
         asrEngine.releaseAll()
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun insertTextAtCursor(text: String): Boolean {
+        val ic = currentInputConnection ?: return false
+        val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+        val pad = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
+        return ic.commitText("$pad$text", 1)
+    }
+
+    companion object {
+        private var activeInstance: WeakReference<TinyFlowVoiceImeService>? = null
+
+        fun tryInsertAtCursor(text: String): Boolean {
+            return activeInstance?.get()?.insertTextAtCursor(text) ?: false
+        }
     }
 
     override fun onCreateInputView(): View {
@@ -325,10 +343,13 @@ class TinyFlowVoiceImeService : InputMethodService() {
             val snippets = db.libraryDao().observeSnippets().first()
             val vocab = db.libraryDao().observeVocabulary().first()
             val result = asrEngine.stopAndTranscribe(
+                preferredLanguage = currentPrefs.activeLanguageCode,
                 styleId = currentPrefs.activeStyleId,
                 autoPunctuation = currentPrefs.autoPunctuation,
                 smartFormatting = currentPrefs.smartFormatting,
                 usePara = currentPrefs.tinyParEnabled,
+                fullContextPass = currentPrefs.fullContextPass,
+                threads = currentPrefs.tinyAsrThreads,
                 snippets = snippets,
                 dictionaryTerms = vocab,
             )

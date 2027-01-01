@@ -49,6 +49,16 @@ internal object TinyAsrNative {
     external fun nativeSessionFinish(sessionHandle: Long): String
     external fun nativeSessionFree(sessionHandle: Long)
 
+    external fun nativeTranscribeFull(
+        modelHandle: Long,
+        lang: String,
+        pcm: FloatArray,
+        length: Int,
+        contextTitle: String?,
+        contextScore: Float,
+        beam: Int,
+    ): String
+
     external fun nativeLoadLid(
         lidPath: String,
         vadPath: String?,

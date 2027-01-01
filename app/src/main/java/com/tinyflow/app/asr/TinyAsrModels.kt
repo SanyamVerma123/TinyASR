@@ -192,12 +192,32 @@ class TinyAsrModelManager(private val context: Context) {
         )
     }
 
+    fun getUserChosenLanguages(): List<String> {
+        val raw = metaPrefs.getString("user_chosen_langs", "").orEmpty()
+        val chosen = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val resolved = resolveByCode()
+        return chosen.filter { code ->
+            val entry = resolved[normalizeCode(code)]
+            entry != null && isFileReady(entry.fileName, entry.version)
+        }.distinctBy { normalizeCode(it).substringBefore('-') }
+    }
+
     fun getDownloadedLanguageCodes(): List<String> {
+        val explicit = getUserChosenLanguages()
+        if (explicit.isNotEmpty()) return explicit
         val resolved = resolveByCode()
         return resolved.entries
             .filter { (code, entry) -> !isHelper(code) && isFileReady(entry.fileName, entry.version) }
             .map { it.value.languages.first { l -> normalizeCode(l) == it.key } }
             .distinctBy { it.substringBefore('-').lowercase() }
+    }
+
+    private fun recordUserChosenLanguage(langCode: String) {
+        if (isHelper(langCode)) return
+        val existing = metaPrefs.getString("user_chosen_langs", "").orEmpty()
+            .split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+        existing.add(langCode)
+        metaPrefs.edit().putString("user_chosen_langs", existing.joinToString(",")).apply()
     }
 
     fun getPackForLanguage(langCode: String): TinyAsrCatalogEntry? {
@@ -246,7 +266,11 @@ class TinyAsrModelManager(private val context: Context) {
     suspend fun downloadLanguagePack(langCode: String): Boolean {
         val helpersOk = ensureHelpersDownloaded()
         val entry = getPackForLanguage(langCode) ?: return false
-        if (isFileReady(entry.fileName, entry.version)) return helpersOk
+        recordUserChosenLanguage(langCode)
+        if (isFileReady(entry.fileName, entry.version)) {
+            _refreshVersion.value++
+            return helpersOk
+        }
         return downloadEntry(entry, langCode.uppercase())
     }
 

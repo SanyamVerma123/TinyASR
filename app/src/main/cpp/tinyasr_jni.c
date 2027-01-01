@@ -252,6 +252,121 @@ Java_com_tinyflow_app_asr_TinyAsrNative_nativeSessionFree(
     }
 }
 
+/* ==================== Full-context File Pass (highest accuracy) ==================== */
+
+JNIEXPORT jstring JNICALL
+Java_com_tinyflow_app_asr_TinyAsrNative_nativeTranscribeFull(
+        JNIEnv *env,
+        jobject thiz,
+        jlong model_handle,
+        jstring lang,
+        jfloatArray pcm,
+        jint length,
+        jstring context_title,
+        jfloat context_score,
+        jint beam) {
+    tinyasr_models *m = (tinyasr_models *) (intptr_t) model_handle;
+    if (!m || !lang || !pcm || length <= 0) {
+        return (*env)->NewStringUTF(env, "[]");
+    }
+
+    const char *c_lang = (*env)->GetStringUTFChars(env, lang, NULL);
+    char err[512];
+    memset(err, 0, sizeof(err));
+
+    tinyasr_file *f = tinyasr_file_new(
+            m,
+            c_lang,
+            beam > 0 ? (uint32_t) beam : 4u,
+            err,
+            sizeof(err));
+    if (!f) {
+        LOGE("tinyasr_file_new(%s) failed: %s", c_lang, err);
+        (*env)->ReleaseStringUTFChars(env, lang, c_lang);
+        return (*env)->NewStringUTF(env, "[]");
+    }
+    (*env)->ReleaseStringUTFChars(env, lang, c_lang);
+
+    if (context_title) {
+        const char *c_ctx = (*env)->GetStringUTFChars(env, context_title, NULL);
+        if (c_ctx && c_ctx[0] != '\0') {
+            tinyasr_file_set_context(f, c_ctx, NULL, NULL, context_score > 0.0f ? context_score : 1.5f);
+        }
+        (*env)->ReleaseStringUTFChars(env, context_title, c_ctx);
+    }
+
+    jfloat *buf = (*env)->GetFloatArrayElements(env, pcm, NULL);
+    if (!buf) {
+        tinyasr_file_free(f);
+        return (*env)->NewStringUTF(env, "[]");
+    }
+
+    /* Push full audio in 1-second chunks and drain ready pieces */
+    size_t cap = 4096;
+    size_t used = 1;
+    char *out = (char *) malloc(cap);
+    if (!out) {
+        (*env)->ReleaseFloatArrayElements(env, pcm, buf, JNI_ABORT);
+        tinyasr_file_free(f);
+        return (*env)->NewStringUTF(env, "[]");
+    }
+    out[0] = '[';
+    out[1] = '\0';
+    int first_piece = 1;
+
+    const size_t step = 16000;
+    size_t total = (size_t) length;
+    size_t pos = 0;
+    while (pos < total) {
+        size_t chunk = (total - pos < step) ? (total - pos) : step;
+        tinyasr_file_push(f, buf + pos, chunk);
+        pos += chunk;
+
+        const char *piece;
+        while ((piece = tinyasr_file_next(f)) != NULL) {
+            size_t plen = strlen(piece);
+            if (used + plen + 4 >= cap) {
+                cap = (cap + plen + 4096) * 2;
+                char *tmp = (char *) realloc(out, cap);
+                if (!tmp) break;
+                out = tmp;
+            }
+            if (!first_piece) out[used++] = ',';
+            first_piece = 0;
+            memcpy(out + used, piece, plen);
+            used += plen;
+            out[used] = '\0';
+        }
+    }
+
+    tinyasr_file_finish(f);
+    const char *piece;
+    while ((piece = tinyasr_file_next(f)) != NULL) {
+        size_t plen = strlen(piece);
+        if (used + plen + 4 >= cap) {
+            cap = (cap + plen + 4096) * 2;
+            char *tmp = (char *) realloc(out, cap);
+            if (!tmp) break;
+            out = tmp;
+        }
+        if (!first_piece) out[used++] = ',';
+        first_piece = 0;
+        memcpy(out + used, piece, plen);
+        used += plen;
+        out[used] = '\0';
+    }
+
+    out[used++] = ']';
+    out[used] = '\0';
+
+    (*env)->ReleaseFloatArrayElements(env, pcm, buf, JNI_ABORT);
+    tinyasr_file_free(f);
+
+    jstring res = (*env)->NewStringUTF(env, out);
+    free(out);
+    return res;
+}
+
 /* ==================== Spoken Language ID (tinylid) ==================== */
 
 JNIEXPORT jlong JNICALL

@@ -11,8 +11,10 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "tinyflow_prefs")
 
+enum class BarDockPosition { BOTTOM, LEFT, RIGHT }
+
 data class TinyFlowPrefsState(
-    val activeLanguageCode: String = "auto",
+    val activeLanguageCode: String = "en", // explicit default prevents en->ru/uk mis-detection
     val lastConfidentLanguage: String = "en",
     val activeStyleId: String = "style-clean",
     val autoPunctuation: Boolean = true,
@@ -20,6 +22,9 @@ data class TinyFlowPrefsState(
     val tinyParEnabled: Boolean = true,
     val tinyAsrThreads: Int = 4,
     val hapticsEnabled: Boolean = true,
+    val barOpacity: Int = 94, // 45..100
+    val barDock: BarDockPosition = BarDockPosition.BOTTOM,
+    val fullContextPass: Boolean = true, // runs tinyasr_file beam=4 second pass on finish
 )
 
 class TinyFlowPreferences(private val context: Context) {
@@ -33,11 +38,19 @@ class TinyFlowPreferences(private val context: Context) {
         val TINYPAR_ENABLED = booleanPreferencesKey("tinypar_enabled")
         val TINYASR_THREADS = intPreferencesKey("tinyasr_threads")
         val HAPTICS = booleanPreferencesKey("haptics_enabled")
+        val BAR_OPACITY = intPreferencesKey("bar_opacity")
+        val BAR_DOCK = stringPreferencesKey("bar_dock")
+        val FULL_CONTEXT = booleanPreferencesKey("full_context_pass")
     }
 
     val prefsFlow: Flow<TinyFlowPrefsState> = context.dataStore.data.map { prefs ->
+        val dockStr = prefs[Keys.BAR_DOCK]
+        val dock = runCatching {
+            if (dockStr != null) BarDockPosition.valueOf(dockStr) else BarDockPosition.BOTTOM
+        }.getOrDefault(BarDockPosition.BOTTOM)
+
         TinyFlowPrefsState(
-            activeLanguageCode = prefs[Keys.ACTIVE_LANG] ?: "auto",
+            activeLanguageCode = prefs[Keys.ACTIVE_LANG] ?: "en",
             lastConfidentLanguage = prefs[Keys.LAST_CONFIDENT_LANG] ?: "en",
             activeStyleId = prefs[Keys.ACTIVE_STYLE] ?: "style-clean",
             autoPunctuation = prefs[Keys.AUTO_PUNCTUATION] ?: true,
@@ -45,6 +58,9 @@ class TinyFlowPreferences(private val context: Context) {
             tinyParEnabled = prefs[Keys.TINYPAR_ENABLED] ?: true,
             tinyAsrThreads = (prefs[Keys.TINYASR_THREADS] ?: 4).coerceIn(1, 8),
             hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
+            barOpacity = (prefs[Keys.BAR_OPACITY] ?: 94).coerceIn(45, 100),
+            barDock = dock,
+            fullContextPass = prefs[Keys.FULL_CONTEXT] ?: true,
         )
     }
 
@@ -78,5 +94,17 @@ class TinyFlowPreferences(private val context: Context) {
 
     suspend fun setHapticsEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.HAPTICS] = enabled }
+    }
+
+    suspend fun setBarOpacity(value: Int) {
+        context.dataStore.edit { it[Keys.BAR_OPACITY] = value.coerceIn(45, 100) }
+    }
+
+    suspend fun setBarDock(dock: BarDockPosition) {
+        context.dataStore.edit { it[Keys.BAR_DOCK] = dock.name }
+    }
+
+    suspend fun setFullContextPass(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.FULL_CONTEXT] = enabled }
     }
 }

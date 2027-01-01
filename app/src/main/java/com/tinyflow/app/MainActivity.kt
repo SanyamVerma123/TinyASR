@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
@@ -60,12 +62,12 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,6 +77,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -112,12 +116,14 @@ import com.tinyflow.app.asr.TinyAsrEngine
 import com.tinyflow.app.asr.TinyAsrLanguageRow
 import com.tinyflow.app.asr.TinyAsrModelManager
 import com.tinyflow.app.asr.TinyAsrNative
+import com.tinyflow.app.data.BarDockPosition
 import com.tinyflow.app.data.DictationEntity
 import com.tinyflow.app.data.SnippetEntity
 import com.tinyflow.app.data.TinyFlowDatabase
 import com.tinyflow.app.data.TinyFlowPreferences
 import com.tinyflow.app.data.TinyFlowPrefsState
 import com.tinyflow.app.data.VocabularyEntity
+import com.tinyflow.app.overlay.FloatingBarService
 import com.tinyflow.app.ui.theme.ObsidianColors
 import com.tinyflow.app.ui.theme.TinyFlowTheme
 import kotlinx.coroutines.launch
@@ -202,6 +208,7 @@ private fun TinyFlowApp(
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var imeEnabled by remember { mutableStateOf(isTinyFlowImeEnabled(context)) }
     var imeSelected by remember { mutableStateOf(isTinyFlowImeSelected(context)) }
 
@@ -209,6 +216,7 @@ private fun TinyFlowApp(
     val dictations by db.dictationDao().observeAll().collectAsState(initial = emptyList())
     val snippets by db.libraryDao().observeSnippets().collectAsState(initial = emptyList())
     val vocabulary by db.libraryDao().observeVocabulary().collectAsState(initial = emptyList())
+    val barRunning by FloatingBarService.isRunning.collectAsState()
     val downloadProgress by modelManager.downloadProgress.collectAsState()
     val catalogRefresh by modelManager.refreshVersion.collectAsState()
     val isRecording by asrEngine.isRecording.collectAsState()
@@ -231,6 +239,7 @@ private fun TinyFlowApp(
                 hasMicPermission = ContextCompat.checkSelfPermission(
                     context, Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
+                hasOverlayPermission = Settings.canDrawOverlays(context)
                 imeEnabled = isTinyFlowImeEnabled(context)
                 imeSelected = isTinyFlowImeSelected(context)
             }
@@ -239,12 +248,28 @@ private fun TinyFlowApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val micLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasMicPermission = granted ||
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        hasMicPermission = result[Manifest.permission.RECORD_AUDIO] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+    }
+
+    fun requestMicAndNotif() {
+        val perms = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
+        permLauncher.launch(perms)
+    }
+
+    fun openOverlaySettings() {
+        context.startActivity(
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+        )
     }
 
     fun openImeSettings() {
@@ -256,16 +281,28 @@ private fun TinyFlowApp(
         imm.showInputMethodPicker()
     }
 
+    fun toggleFloatingBar(enable: Boolean) {
+        if (enable) {
+            if (!hasMicPermission) {
+                requestMicAndNotif()
+                return
+            }
+            if (!hasOverlayPermission) {
+                openOverlaySettings()
+                return
+            }
+            ContextCompat.startForegroundService(context, Intent(context, FloatingBarService::class.java))
+        } else {
+            context.stopService(Intent(context, FloatingBarService::class.java))
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(
-                        Color(0xFF0C1220),
-                        ObsidianColors.Background,
-                        Color(0xFF080A0F),
-                    )
+                    listOf(Color(0xFF0C1220), ObsidianColors.Background, Color(0xFF080A0F))
                 )
             )
     ) {
@@ -287,32 +324,20 @@ private fun TinyFlowApp(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(ObsidianColors.Cyan, ObsidianColors.Indigo)
-                                )
-                            ),
+                            .background(Brush.linearGradient(listOf(ObsidianColors.Cyan, ObsidianColors.Indigo))),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = null,
-                            tint = Color(0xFF061018),
-                            modifier = Modifier.size(22.dp),
-                        )
+                        Icon(Icons.Rounded.GraphicEq, null, tint = Color(0xFF061018), modifier = Modifier.size(22.dp))
                     }
                     Spacer(Modifier.width(10.dp))
                     Column {
                         Text(
                             text = "TinyFlow",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                            ),
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
                         )
                         Text(
                             text = if (TinyAsrNative.isAvailable)
-                                "TinyASR v${modelManager.libVersion} · On-device"
+                                "TinyASR v${modelManager.libVersion} · HF 2-pass"
                             else "Telegram TinyASR · Ready",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                             color = ObsidianColors.Cyan,
@@ -320,56 +345,42 @@ private fun TinyFlowApp(
                     }
                 }
 
-                // Voice Keyboard quick action chip
+                // Floating Bar toggle chip
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(
-                            if (imeEnabled) Color(0xFF0D2834) else ObsidianColors.SurfaceElevated
-                        )
+                        .background(if (barRunning) Color(0xFF0D2834) else ObsidianColors.SurfaceElevated)
                         .border(
                             1.dp,
-                            if (imeEnabled) ObsidianColors.Cyan.copy(alpha = 0.6f)
-                            else ObsidianColors.Border,
+                            if (barRunning) ObsidianColors.Cyan.copy(alpha = 0.6f) else ObsidianColors.Border,
                             CircleShape,
                         )
-                        .clickable {
-                            if (!imeEnabled) openImeSettings() else showImePicker()
-                        }
+                        .clickable { toggleFloatingBar(!barRunning) }
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = if (imeEnabled) Icons.Rounded.SwapHoriz else Icons.Rounded.Keyboard,
-                        contentDescription = null,
-                        tint = if (imeEnabled) ObsidianColors.Cyan else ObsidianColors.TextSecondary,
-                        modifier = Modifier.size(15.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (barRunning) ObsidianColors.Emerald else ObsidianColors.TextMuted)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = when {
-                            imeSelected -> "Active KB"
-                            imeEnabled -> "Switch KB"
-                            else -> "Enable KB"
-                        },
+                        text = if (barRunning) "Bar On" else "Bar Off",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (imeEnabled) ObsidianColors.Cyan else ObsidianColors.TextSecondary,
+                        color = if (barRunning) ObsidianColors.Cyan else ObsidianColors.TextSecondary,
                     )
                 }
             }
 
-            // Global download banner
             AnimatedVisibility(visible = downloadProgress != null) {
                 downloadProgress?.let { dp ->
-                    DownloadBanner(
-                        progress = dp,
-                        onDismiss = { modelManager.clearDownloadError() },
-                    )
+                    DownloadBanner(progress = dp, onDismiss = { modelManager.clearDownloadError() })
                 }
             }
 
-            // Content
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -379,6 +390,7 @@ private fun TinyFlowApp(
                     AppTab.HOME -> HomeScreen(
                         dictations = dictations,
                         hasMicPermission = hasMicPermission,
+                        hasOverlayPermission = hasOverlayPermission,
                         imeEnabled = imeEnabled,
                         hasSpeechPack = downloadedCount > 0 && modelManager.hasRequiredHelpers(),
                         isRecording = isRecording,
@@ -387,13 +399,13 @@ private fun TinyFlowApp(
                         engineStatus = engineStatus,
                         activeLang = activeLang,
                         prefsState = prefsState,
-                        onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        onRequestMic = { requestMicAndNotif() },
+                        onOpenOverlay = { openOverlaySettings() },
                         onEnableKeyboard = { openImeSettings() },
-                        onSwitchKeyboard = { showImePicker() },
                         onGoToModels = { selectedTab = AppTab.MODELS },
                         onToggleRecord = {
                             if (!hasMicPermission) {
-                                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                requestMicAndNotif()
                                 return@HomeScreen
                             }
                             if (downloadedCount == 0 || !modelManager.hasRequiredHelpers()) {
@@ -404,10 +416,13 @@ private fun TinyFlowApp(
                             scope.launch {
                                 if (isRecording) {
                                     val result = asrEngine.stopAndTranscribe(
+                                        preferredLanguage = prefsState.activeLanguageCode,
                                         styleId = prefsState.activeStyleId,
                                         autoPunctuation = prefsState.autoPunctuation,
                                         smartFormatting = prefsState.smartFormatting,
                                         usePara = prefsState.tinyParEnabled,
+                                        fullContextPass = prefsState.fullContextPass,
+                                        threads = prefsState.tinyAsrThreads,
                                         snippets = snippets,
                                         dictionaryTerms = vocabulary,
                                     )
@@ -453,7 +468,8 @@ private fun TinyFlowApp(
                                 val ok = modelManager.refreshCatalog(force = true)
                                 Toast.makeText(
                                     context,
-                                    if (ok) "Catalog synced from Hugging Face" else "Using cached catalog",
+                                    if (ok) "Synced with Hugging Face TelegramMessenger/TinyASR"
+                                    else "Using cached catalog",
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }
@@ -462,7 +478,8 @@ private fun TinyFlowApp(
                         onDownload = { code ->
                             scope.launch {
                                 if (modelManager.downloadLanguagePack(code)) {
-                                    Toast.makeText(context, "${code.uppercase()} ready offline", Toast.LENGTH_SHORT).show()
+                                    prefs.setActiveLanguage(code)
+                                    Toast.makeText(context, "${code.uppercase()} downloaded & active", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         },
@@ -493,12 +510,16 @@ private fun TinyFlowApp(
                     AppTab.SETTINGS -> SettingsScreen(
                         prefsState = prefsState,
                         hasMic = hasMicPermission,
+                        hasOverlay = hasOverlayPermission,
                         imeEnabled = imeEnabled,
                         imeSelected = imeSelected,
                         onSetStyle = { scope.launch { prefs.setActiveStyle(it) } },
                         onSetAutoPunctuation = { scope.launch { prefs.setAutoPunctuation(it) } },
                         onSetSmartFormatting = { scope.launch { prefs.setSmartFormatting(it) } },
                         onSetTinyPar = { scope.launch { prefs.setTinyParEnabled(it) } },
+                        onSetFullContext = { scope.launch { prefs.setFullContextPass(it) } },
+                        onSetBarOpacity = { scope.launch { prefs.setBarOpacity(it) } },
+                        onSetBarDock = { scope.launch { prefs.setBarDock(it) } },
                         onSetHaptics = { scope.launch { prefs.setHapticsEnabled(it) } },
                         onSetThreads = { scope.launch { prefs.setTinyAsrThreads(it) } },
                         onClearHistory = {
@@ -507,7 +528,8 @@ private fun TinyFlowApp(
                                 Toast.makeText(context, "History cleared", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        onRequestMic = { requestMicAndNotif() },
+                        onOpenOverlay = { openOverlaySettings() },
                         onEnableKeyboard = { openImeSettings() },
                         onSwitchKeyboard = { showImePicker() },
                     )
@@ -552,12 +574,7 @@ private fun TinyFlowApp(
                             Icon(tab.icon, tab.label, tint = tint, modifier = Modifier.size(19.dp))
                             if (active) {
                                 Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = tab.label,
-                                    color = ObsidianColors.Cyan,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                Text(tab.label, color = ObsidianColors.Cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -573,6 +590,7 @@ private fun TinyFlowApp(
 private fun HomeScreen(
     dictations: List<DictationEntity>,
     hasMicPermission: Boolean,
+    hasOverlayPermission: Boolean,
     imeEnabled: Boolean,
     hasSpeechPack: Boolean,
     isRecording: Boolean,
@@ -582,8 +600,8 @@ private fun HomeScreen(
     activeLang: String,
     prefsState: TinyFlowPrefsState,
     onRequestMic: () -> Unit,
+    onOpenOverlay: () -> Unit,
     onEnableKeyboard: () -> Unit,
-    onSwitchKeyboard: () -> Unit,
     onGoToModels: () -> Unit,
     onToggleRecord: () -> Unit,
     onCopy: (String) -> Unit,
@@ -608,7 +626,7 @@ private fun HomeScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (!hasMicPermission || !imeEnabled || !hasSpeechPack) {
+        if (!hasMicPermission || !hasOverlayPermission || !imeEnabled || !hasSpeechPack) {
             item {
                 Column(
                     modifier = Modifier
@@ -619,26 +637,15 @@ private fun HomeScreen(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        "Quick Setup",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = ObsidianColors.Cyan,
-                    )
+                    Text("Quick Setup", style = MaterialTheme.typography.titleMedium, color = ObsidianColors.Cyan)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (!hasSpeechPack) {
-                            SetupChip("Download Model", Icons.Rounded.Download, onGoToModels)
-                        }
-                        if (!hasMicPermission) {
-                            SetupChip("Allow Mic", Icons.Rounded.Mic, onRequestMic)
-                        }
-                        if (!imeEnabled) {
-                            SetupChip("Enable Voice KB", Icons.Rounded.Keyboard, onEnableKeyboard)
-                        } else {
-                            SetupChip("Switch KB", Icons.Rounded.SwapHoriz, onSwitchKeyboard)
-                        }
+                        if (!hasSpeechPack) SetupChip("Download Model", Icons.Rounded.Download, onGoToModels)
+                        if (!hasMicPermission) SetupChip("Allow Mic", Icons.Rounded.Mic, onRequestMic)
+                        if (!hasOverlayPermission) SetupChip("Floating Bar", Icons.Rounded.Layers, onOpenOverlay)
+                        if (!imeEnabled) SetupChip("Voice KB (Optional)", Icons.Rounded.Keyboard, onEnableKeyboard)
                     }
                 }
             }
@@ -664,12 +671,7 @@ private fun HomeScreen(
             ) {
                 StatPill("Words", totalWords.toString(), ObsidianColors.Cyan, Modifier.weight(1f))
                 StatPill("Sessions", dictations.size.toString(), ObsidianColors.Indigo, Modifier.weight(1f))
-                StatPill(
-                    "Mode",
-                    if (prefsState.activeLanguageCode == "auto") "Auto" else prefsState.activeLanguageCode.uppercase(),
-                    ObsidianColors.Violet,
-                    Modifier.weight(1f),
-                )
+                StatPill("Pass", if (prefsState.fullContextPass) "2-Pass" else "Live", ObsidianColors.Violet, Modifier.weight(1f))
             }
         }
 
@@ -687,9 +689,7 @@ private fun HomeScreen(
                 value = search,
                 onValueChange = { search = it },
                 placeholder = { Text("Search history…", color = ObsidianColors.TextMuted) },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Search, null, tint = ObsidianColors.TextMuted, modifier = Modifier.size(18.dp))
-                },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = ObsidianColors.TextMuted, modifier = Modifier.size(18.dp)) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -715,28 +715,16 @@ private fun HomeScreen(
                         .padding(28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Icon(
-                        Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = ObsidianColors.Indigo,
-                        modifier = Modifier.size(28.dp),
-                    )
+                    Icon(Icons.Rounded.AutoAwesome, null, tint = ObsidianColors.Indigo, modifier = Modifier.size(28.dp))
                     Spacer(Modifier.height(8.dp))
                     Text("No transcripts yet", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Tap the mic above or switch to TinyFlow Voice Keyboard in any app (🌐 icon).",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    Text("Tap Bar On for the Wispr-style floating bar or dictate right above.", style = MaterialTheme.typography.bodySmall)
                 }
             }
         } else {
             items(filtered, key = { it.id }) { entry ->
-                TranscriptCard(
-                    entry = entry,
-                    onCopy = { onCopy(entry.refinedText) },
-                    onDelete = { onDelete(entry) },
-                )
+                TranscriptCard(entry = entry, onCopy = { onCopy(it) }, onDelete = { onDelete(entry) })
             }
         }
         item { Spacer(Modifier.height(8.dp)) }
@@ -765,15 +753,7 @@ private fun DictationHeroCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        Color(0xFF101B2D),
-                        Color(0xFF121826),
-                        Color(0xFF17162E),
-                    )
-                )
-            )
+            .background(Brush.linearGradient(listOf(Color(0xFF101B2D), Color(0xFF121826), Color(0xFF17162E))))
             .border(
                 width = if (isRecording) 1.5.dp else 1.dp,
                 brush = Brush.linearGradient(
@@ -813,33 +793,20 @@ private fun DictationHeroCard(
             val gap = 6.dp.toPx()
             val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(3f)
             val baseAmp = if (isRecording) amplitude.coerceAtLeast(0.18f) else 0.08f
-            val brush = Brush.horizontalGradient(
-                listOf(ObsidianColors.Cyan, ObsidianColors.Indigo, ObsidianColors.Violet)
-            )
+            val brush = Brush.horizontalGradient(listOf(ObsidianColors.Cyan, ObsidianColors.Indigo, ObsidianColors.Violet))
             for (i in 0 until count) {
                 val env = sin((i.toFloat() / (count - 1)) * 3.14159f)
                 val motion = 0.45f + 0.55f * abs(sin(phase * 1.4f + i * 0.42f))
                 val h = (4.dp.toPx() + size.height * 0.85f * baseAmp * env * motion)
                 val x = i * (barW + gap)
                 val y = (size.height - h) / 2f
-                drawRoundRect(
-                    brush = brush,
-                    topLeft = Offset(x, y),
-                    size = Size(barW, h),
-                    cornerRadius = CornerRadius(barW / 2f, barW / 2f),
-                )
+                drawRoundRect(brush, Offset(x, y), Size(barW, h), CornerRadius(barW / 2f, barW / 2f))
             }
         }
 
         if (livePartial.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
-            Text(
-                text = livePartial,
-                style = MaterialTheme.typography.bodyMedium,
-                color = ObsidianColors.TextPrimary,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(livePartial, style = MaterialTheme.typography.bodyMedium, color = ObsidianColors.TextPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
 
         Spacer(Modifier.height(14.dp))
@@ -855,17 +822,9 @@ private fun DictationHeroCard(
                 .fillMaxWidth()
                 .height(48.dp),
         ) {
-            Icon(
-                imageVector = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
-            )
+            Icon(if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic, null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = if (isRecording) "Stop & Format" else "Tap to Dictate",
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-            )
+            Text(if (isRecording) "Stop & Run 2-Pass" else "Tap to Dictate", fontWeight = FontWeight.Bold, fontSize = 15.sp)
         }
     }
 }
@@ -873,12 +832,16 @@ private fun DictationHeroCard(
 @Composable
 private fun TranscriptCard(
     entry: DictationEntity,
-    onCopy: () -> Unit,
+    onCopy: (String) -> Unit,
     onDelete: () -> Unit,
 ) {
+    var showRaw by remember { mutableStateOf(false) }
     val dateText = remember(entry.createdAtMillis) {
         SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()).format(Date(entry.createdAtMillis))
     }
+    val hasDiff = entry.rawText.isNotBlank() && entry.rawText != entry.refinedText
+    val shownText = if (showRaw && entry.rawText.isNotBlank()) entry.rawText else entry.refinedText
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -892,16 +855,31 @@ private fun TranscriptCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 BadgeChip(entry.languageCode.uppercase(), ObsidianColors.Cyan)
-                BadgeChip(entry.styleName, ObsidianColors.Indigo)
+                if (hasDiff) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background((if (showRaw) ObsidianColors.Amber else ObsidianColors.Indigo).copy(alpha = 0.16f))
+                            .border(1.dp, (if (showRaw) ObsidianColors.Amber else ObsidianColors.Indigo).copy(alpha = 0.45f), CircleShape)
+                            .clickable { showRaw = !showRaw }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            if (showRaw) "Raw HF" else entry.styleName,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (showRaw) ObsidianColors.Amber else ObsidianColors.Indigo,
+                        )
+                    }
+                } else {
+                    BadgeChip(entry.styleName, ObsidianColors.Indigo)
+                }
                 Text(dateText, style = MaterialTheme.typography.bodySmall)
             }
             Row {
-                IconButton(onClick = onCopy, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = { onCopy(shownText) }, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Rounded.ContentCopy, "Copy", tint = ObsidianColors.TextSecondary, modifier = Modifier.size(16.dp))
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
@@ -910,11 +888,9 @@ private fun TranscriptCard(
             }
         }
         Spacer(Modifier.height(6.dp))
-        Text(entry.refinedText, style = MaterialTheme.typography.bodyMedium, color = ObsidianColors.TextPrimary)
-        if (entry.rawText.isNotBlank() && entry.rawText != entry.refinedText) {
-            Spacer(Modifier.height(6.dp))
-            Text("${entry.durationSec}s · ${entry.wordCount} words", style = MaterialTheme.typography.bodySmall, color = ObsidianColors.TextMuted)
-        }
+        Text(shownText, style = MaterialTheme.typography.bodyMedium, color = ObsidianColors.TextPrimary)
+        Spacer(Modifier.height(6.dp))
+        Text("${entry.modelName} · ${entry.durationSec}s · ${entry.wordCount}w", style = MaterialTheme.typography.bodySmall, color = ObsidianColors.TextMuted)
     }
 }
 
@@ -952,7 +928,7 @@ private fun ModelsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column {
-                    Text("Telegram TinyASR", style = MaterialTheme.typography.headlineSmall)
+                    Text("Telegram TinyASR (HF)", style = MaterialTheme.typography.headlineSmall)
                     Text("${rows.size} languages · $downloadedMb MB offline", style = MaterialTheme.typography.bodySmall)
                 }
                 IconButton(onClick = onRefreshCatalog) {
@@ -968,31 +944,21 @@ private fun ModelsScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
                     .background(if (isAuto) Color(0xFF0D2834) else ObsidianColors.Surface)
-                    .border(
-                        1.dp,
-                        if (isAuto) ObsidianColors.Cyan else ObsidianColors.Border,
-                        RoundedCornerShape(18.dp),
-                    )
+                    .border(1.dp, if (isAuto) ObsidianColors.Cyan else ObsidianColors.Border, RoundedCornerShape(18.dp))
                     .clickable { onSelectLanguage("auto") }
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-Detect (tinylid)", style = MaterialTheme.typography.titleMedium, color = if (isAuto) ObsidianColors.Cyan else ObsidianColors.TextPrimary)
                     Text(
-                        "Auto-Detect (tinylid)",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = if (isAuto) ObsidianColors.Cyan else ObsidianColors.TextPrimary,
-                    )
-                    Text(
-                        if (helpersReady) "Silero VAD + tinylid + tinypar ready"
+                        if (helpersReady) "Switches only among languages you downloaded"
                         else "Helpers download automatically with your first pack",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                if (isAuto) {
-                    Icon(Icons.Rounded.CheckCircle, null, tint = ObsidianColors.Cyan)
-                }
+                if (isAuto) Icon(Icons.Rounded.CheckCircle, null, tint = ObsidianColors.Cyan)
             }
         }
 
@@ -1007,9 +973,7 @@ private fun ModelsScreen(
                     SetupChip(
                         label = label,
                         icon = if (preset.isDownloaded) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
-                        onClick = {
-                            if (preset.isDownloaded) onSelectLanguage(preset.code) else onDownload(preset.code)
-                        },
+                        onClick = { if (preset.isDownloaded) onSelectLanguage(preset.code) else onDownload(preset.code) },
                     )
                 }
             }
@@ -1020,9 +984,7 @@ private fun ModelsScreen(
                 value = search,
                 onValueChange = { search = it },
                 placeholder = { Text("Search 75 languages…", color = ObsidianColors.TextMuted) },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Search, null, tint = ObsidianColors.TextMuted, modifier = Modifier.size(18.dp))
-                },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = ObsidianColors.TextMuted, modifier = Modifier.size(18.dp)) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -1044,14 +1006,8 @@ private fun ModelsScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(if (selected) Color(0xFF0D2834) else ObsidianColors.Surface)
-                    .border(
-                        1.dp,
-                        if (selected) ObsidianColors.Cyan else ObsidianColors.Border,
-                        RoundedCornerShape(16.dp),
-                    )
-                    .clickable {
-                        if (row.isDownloaded) onSelectLanguage(row.code) else onDownload(row.code)
-                    }
+                    .border(1.dp, if (selected) ObsidianColors.Cyan else ObsidianColors.Border, RoundedCornerShape(16.dp))
+                    .clickable { if (row.isDownloaded) onSelectLanguage(row.code) else onDownload(row.code) }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1064,18 +1020,11 @@ private fun ModelsScreen(
                             BadgeChip(it, ObsidianColors.Indigo)
                         }
                     }
-                    Text(
-                        "${row.packFileName} · v${row.version} · ~32 MB",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ObsidianColors.TextMuted,
-                    )
+                    Text("${row.packFileName} · v${row.version} · ~32 MB", style = MaterialTheme.typography.bodySmall, color = ObsidianColors.TextMuted)
                 }
                 if (row.isDownloaded) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        BadgeChip(
-                            if (selected) "Active" else "Ready",
-                            if (selected) ObsidianColors.Cyan else ObsidianColors.Emerald,
-                        )
+                        BadgeChip(if (selected) "Active" else "Ready", if (selected) ObsidianColors.Cyan else ObsidianColors.Emerald)
                         IconButton(onClick = { onDeletePack(row.packFileName) }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Rounded.DeleteOutline, "Delete", tint = ObsidianColors.TextMuted, modifier = Modifier.size(16.dp))
                         }
@@ -1119,10 +1068,7 @@ private fun LibraryScreen(
             Button(
                 onClick = { showAddDialog = true },
                 shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = ObsidianColors.Cyan,
-                    contentColor = Color(0xFF061018),
-                ),
+                colors = ButtonDefaults.buttonColors(containerColor = ObsidianColors.Cyan, contentColor = Color(0xFF061018)),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             ) {
                 Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
@@ -1130,9 +1076,7 @@ private fun LibraryScreen(
                 Text(if (mode == 0) "Add Word" else "Add Snippet", fontWeight = FontWeight.SemiBold)
             }
         }
-
         Spacer(Modifier.height(10.dp))
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1152,27 +1096,16 @@ private fun LibraryScreen(
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = title,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (active) ObsidianColors.Cyan else ObsidianColors.TextSecondary,
-                    )
+                    Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (active) ObsidianColors.Cyan else ObsidianColors.TextSecondary)
                 }
             }
         }
-
         Spacer(Modifier.height(12.dp))
-
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (mode == 0) {
                 if (dictionary.isEmpty()) {
                     item {
-                        Text(
-                            "Add names, technical terms, or misspellings. TinyASR uses them directly for context biasing and auto-correction.",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(8.dp),
-                        )
+                        Text("Add names, jargon, or misspellings for TinyASR context biasing.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
                     }
                 }
                 items(dictionary, key = { it.id }) { item ->
@@ -1189,11 +1122,7 @@ private fun LibraryScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(item.term, style = MaterialTheme.typography.titleMedium)
                             if (item.phoneticHint.isNotBlank()) {
-                                Text(
-                                    "Replaces: \"${item.phoneticHint}\" → \"${item.term}\"",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = ObsidianColors.Cyan,
-                                )
+                                Text("Replaces: \"${item.phoneticHint}\" → \"${item.term}\"", style = MaterialTheme.typography.bodySmall, color = ObsidianColors.Cyan)
                             }
                         }
                         IconButton(onClick = { onDeleteTerm(item) }) {
@@ -1204,11 +1133,7 @@ private fun LibraryScreen(
             } else {
                 if (snippets.isEmpty()) {
                     item {
-                        Text(
-                            "Create voice shortcuts like \"my email\" → full signature block that expand instantly when spoken.",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(8.dp),
-                        )
+                        Text("Create voice shortcuts like \"my email\" → full signature block.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
                     }
                 }
                 items(snippets, key = { it.id }) { snip ->
@@ -1263,21 +1188,15 @@ private fun LibraryScreen(
                 }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (fieldA.isNotBlank() && (mode == 0 || fieldB.isNotBlank())) {
-                            if (mode == 0) onAddTerm(fieldA, fieldB) else onAddSnippet(fieldA, fieldB)
-                            showAddDialog = false
-                        }
+                TextButton(onClick = {
+                    if (fieldA.isNotBlank() && (mode == 0 || fieldB.isNotBlank())) {
+                        if (mode == 0) onAddTerm(fieldA, fieldB) else onAddSnippet(fieldA, fieldB)
+                        showAddDialog = false
                     }
-                ) {
-                    Text("Save", color = ObsidianColors.Cyan, fontWeight = FontWeight.Bold)
-                }
+                }) { Text("Save", color = ObsidianColors.Cyan, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) {
-                    Text("Cancel", color = ObsidianColors.TextSecondary)
-                }
+                TextButton(onClick = { showAddDialog = false }) { Text("Cancel", color = ObsidianColors.TextSecondary) }
             },
         )
     }
@@ -1289,16 +1208,21 @@ private fun LibraryScreen(
 private fun SettingsScreen(
     prefsState: TinyFlowPrefsState,
     hasMic: Boolean,
+    hasOverlay: Boolean,
     imeEnabled: Boolean,
     imeSelected: Boolean,
     onSetStyle: (String) -> Unit,
     onSetAutoPunctuation: (Boolean) -> Unit,
     onSetSmartFormatting: (Boolean) -> Unit,
     onSetTinyPar: (Boolean) -> Unit,
+    onSetFullContext: (Boolean) -> Unit,
+    onSetBarOpacity: (Int) -> Unit,
+    onSetBarDock: (BarDockPosition) -> Unit,
     onSetHaptics: (Boolean) -> Unit,
     onSetThreads: (Int) -> Unit,
     onClearHistory: () -> Unit,
     onRequestMic: () -> Unit,
+    onOpenOverlay: () -> Unit,
     onEnableKeyboard: () -> Unit,
     onSwitchKeyboard: () -> Unit,
 ) {
@@ -1309,7 +1233,7 @@ private fun SettingsScreen(
         item { Text("Settings", style = MaterialTheme.typography.headlineSmall) }
 
         item {
-            SettingsCard("Writing Style & Formatting") {
+            SettingsCard("Accuracy & Formatting") {
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1323,20 +1247,50 @@ private fun SettingsScreen(
                                 .clickable { onSetStyle(id) }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
+                            Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (active) Color(0xFF061018) else ObsidianColors.TextPrimary)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                ToggleRow("Full-context 2-pass (beam=4)", prefsState.fullContextPass, onSetFullContext)
+                ToggleRow("Paragraph splitting (tinypar)", prefsState.tinyParEnabled, onSetTinyPar)
+                ToggleRow("Auto-punctuation", prefsState.autoPunctuation, onSetAutoPunctuation)
+                ToggleRow("Smart self-corrections & lists", prefsState.smartFormatting, onSetSmartFormatting)
+                ToggleRow("Haptic feedback", prefsState.hapticsEnabled, onSetHaptics)
+            }
+        }
+
+        item {
+            SettingsCard("Floating Bar") {
+                Text("Opacity: ${prefsState.barOpacity}%", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = prefsState.barOpacity.toFloat(),
+                    onValueChange = { onSetBarOpacity(it.toInt()) },
+                    valueRange = 45f..100f,
+                    colors = SliderDefaults.colors(thumbColor = ObsidianColors.Cyan, activeTrackColor = ObsidianColors.Cyan),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BarDockPosition.entries.forEach { dock ->
+                        val active = prefsState.barDock == dock
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (active) Color(0xFF0D2834) else ObsidianColors.SurfaceHighest)
+                                .border(1.dp, if (active) ObsidianColors.Cyan else ObsidianColors.Border, RoundedCornerShape(12.dp))
+                                .clickable { onSetBarDock(dock) }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Text(
-                                label,
+                                dock.name.lowercase().replaceFirstChar { it.uppercaseChar() },
+                                color = if (active) ObsidianColors.Cyan else ObsidianColors.TextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (active) Color(0xFF061018) else ObsidianColors.TextPrimary,
                             )
                         }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                ToggleRow("Auto-punctuation", prefsState.autoPunctuation, onSetAutoPunctuation)
-                ToggleRow("Smart self-corrections & lists", prefsState.smartFormatting, onSetSmartFormatting)
-                ToggleRow("Paragraph splitting (tinypar)", prefsState.tinyParEnabled, onSetTinyPar)
-                ToggleRow("Haptic feedback", prefsState.hapticsEnabled, onSetHaptics)
             }
         }
 
@@ -1350,20 +1304,12 @@ private fun SettingsScreen(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (active) Color(0xFF0D2834) else ObsidianColors.SurfaceHighest)
-                                .border(
-                                    1.dp,
-                                    if (active) ObsidianColors.Indigo else ObsidianColors.Border,
-                                    RoundedCornerShape(12.dp),
-                                )
+                                .border(1.dp, if (active) ObsidianColors.Indigo else ObsidianColors.Border, RoundedCornerShape(12.dp))
                                 .clickable { onSetThreads(t) }
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                "$t×",
-                                fontWeight = FontWeight.Bold,
-                                color = if (active) ObsidianColors.Indigo else ObsidianColors.TextPrimary,
-                            )
+                            Text("$t×", fontWeight = FontWeight.Bold, color = if (active) ObsidianColors.Indigo else ObsidianColors.TextPrimary)
                         }
                     }
                 }
@@ -1371,12 +1317,9 @@ private fun SettingsScreen(
         }
 
         item {
-            SettingsCard("Setup & Privacy") {
-                Text(
-                    "TinyFlow uses a standard Android Voice Keyboard instead of Accessibility or Overlay permissions — it never reads your screen.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                PermRow("Microphone", hasMic, "Allow", onRequestMic)
+            SettingsCard("Permissions (No Accessibility)") {
+                PermRow("Microphone", hasMic, if (hasMic) "Granted" else "Allow", onRequestMic)
+                PermRow("Floating Bar Overlay", hasOverlay, if (hasOverlay) "Granted" else "Allow", onOpenOverlay)
                 PermRow(
                     "TinyFlow Voice Keyboard",
                     imeEnabled,
@@ -1390,10 +1333,7 @@ private fun SettingsScreen(
             Button(
                 onClick = onClearHistory,
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = ObsidianColors.SurfaceElevated,
-                    contentColor = ObsidianColors.Rose,
-                ),
+                colors = ButtonDefaults.buttonColors(containerColor = ObsidianColors.SurfaceElevated, contentColor = ObsidianColors.Rose),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Icon(Icons.Rounded.DeleteOutline, null, modifier = Modifier.size(18.dp))
@@ -1434,10 +1374,7 @@ private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
         Switch(
             checked = checked,
             onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color(0xFF061018),
-                checkedTrackColor = ObsidianColors.Cyan,
-            ),
+            colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF061018), checkedTrackColor = ObsidianColors.Cyan),
         )
     }
 }
@@ -1454,10 +1391,7 @@ private fun PermRow(label: String, ok: Boolean, actionLabel: String, onClick: ()
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium)
-        BadgeChip(
-            if (ok && actionLabel == "Allow") "Granted" else actionLabel,
-            if (ok) ObsidianColors.Emerald else ObsidianColors.Amber,
-        )
+        BadgeChip(actionLabel, if (ok) ObsidianColors.Emerald else ObsidianColors.Amber)
     }
 }
 
