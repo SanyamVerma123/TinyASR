@@ -101,15 +101,13 @@ jobs:
       - name: Publish GitHub Release APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: "v2.0.${{ github.run_number }}"
-          name: "TinyFlow v2.0.${{ github.run_number }} (arm64-v8a)"
+          tag_name: "v2.1.${{ github.run_number }}"
+          name: "TinyFlow v2.1.${{ github.run_number }} (Play Protect Safe · arm64-v8a)"
           body: |
             Automated build of **TinyFlow** powered by Telegram's open-source **TinyASR v10** on-device speech engine.
 
-            ### Highlights
-            - Dark Obsidian + Electric Cyan / Soft Indigo glassmorphic UI & floating dictation pill
-            - Real Rust `dkaraush/tinyasr` v10 engine (`aarch64-linux-android`, 16 KB aligned)
-            - Dynamic 75-language picker from `TelegramMessenger/TinyASR` + `tinylid` auto-detect + `silero-vad` + `tinypar` paragraphing
-            - Smart formatting: filler removal, self-corrections, email/list formatting, Dictionary biasing & Snippets
-            - Accessibility auto-insert at cursor (auto-hides on password fields)
+            ### What changed (Play Protect Fix)
+            - Removed `BIND_ACCESSIBILITY_SERVICE` and `SYSTEM_ALERT_WINDOW` completely so Google Play Protect Enhanced Fraud Protection allows sideload installation cleanly.
+            - Added built-in **TinyFlow Voice Keyboard (`InputMethodService`)** — switch with one tap (`🌐`), dictate with live Cyan→Indigo waveforms, and insert formatted text directly at your cursor in any app.
+            - Minimal manifest permissions: only `INTERNET`, `RECORD_AUDIO`, and `VIBRATE`.
           files: TinyFlow-arm64.apk

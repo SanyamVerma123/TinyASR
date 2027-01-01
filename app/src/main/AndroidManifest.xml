@@ -1,12 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Minimal, privacy-first permissions (no Accessibility, no Overlay) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
@@ -28,21 +25,16 @@
         </activity>
 
         <service
-            android:name=".overlay.FloatingBubbleService"
-            android:exported="false"
-            android:foregroundServiceType="microphone" />
-
-        <service
-            android:name=".accessibility.TinyFlowAccessibilityService"
+            android:name=".ime.TinyFlowVoiceImeService"
             android:exported="true"
-            android:label="TinyFlow Auto-Insert"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            android:label="TinyFlow Voice Keyboard"
+            android:permission="android.permission.BIND_INPUT_METHOD">
             <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
+                <action android:name="android.view.InputMethod" />
             </intent-filter>
             <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/tinyflow_accessibility_config" />
+                android:name="android.view.im"
+                android:resource="@xml/tinyflow_ime" />
         </service>
     </application>
 </manifest>

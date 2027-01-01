@@ -6,10 +6,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -49,7 +48,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Book
@@ -60,13 +58,14 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,8 +75,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -110,20 +107,17 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.tinyflow.app.accessibility.TinyFlowAccessibilityService
 import com.tinyflow.app.asr.ModelDownloadProgress
 import com.tinyflow.app.asr.TinyAsrEngine
 import com.tinyflow.app.asr.TinyAsrLanguageRow
 import com.tinyflow.app.asr.TinyAsrModelManager
 import com.tinyflow.app.asr.TinyAsrNative
 import com.tinyflow.app.data.DictationEntity
-import com.tinyflow.app.data.DockEdge
 import com.tinyflow.app.data.SnippetEntity
 import com.tinyflow.app.data.TinyFlowDatabase
 import com.tinyflow.app.data.TinyFlowPreferences
 import com.tinyflow.app.data.TinyFlowPrefsState
 import com.tinyflow.app.data.VocabularyEntity
-import com.tinyflow.app.overlay.FloatingBubbleService
 import com.tinyflow.app.ui.theme.ObsidianColors
 import com.tinyflow.app.ui.theme.TinyFlowTheme
 import kotlinx.coroutines.launch
@@ -177,6 +171,19 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun isTinyFlowImeEnabled(context: Context): Boolean {
+    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+    return imm.enabledInputMethodList.any { it.packageName == context.packageName }
+}
+
+private fun isTinyFlowImeSelected(context: Context): Boolean {
+    val defaultIme = Settings.Secure.getString(
+        context.contentResolver,
+        Settings.Secure.DEFAULT_INPUT_METHOD,
+    ).orEmpty()
+    return defaultIme.startsWith("${context.packageName}/")
+}
+
 @Composable
 private fun TinyFlowApp(
     modelManager: TinyAsrModelManager,
@@ -195,14 +202,13 @@ private fun TinyFlowApp(
                 PackageManager.PERMISSION_GRANTED
         )
     }
-    var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
-    var hasAccessibility by remember { mutableStateOf(TinyFlowAccessibilityService.isServiceEnabled()) }
+    var imeEnabled by remember { mutableStateOf(isTinyFlowImeEnabled(context)) }
+    var imeSelected by remember { mutableStateOf(isTinyFlowImeSelected(context)) }
 
     val prefsState by prefs.prefsFlow.collectAsState(initial = TinyFlowPrefsState())
     val dictations by db.dictationDao().observeAll().collectAsState(initial = emptyList())
     val snippets by db.libraryDao().observeSnippets().collectAsState(initial = emptyList())
     val vocabulary by db.libraryDao().observeVocabulary().collectAsState(initial = emptyList())
-    val bubbleRunning by FloatingBubbleService.isRunning.collectAsState()
     val downloadProgress by modelManager.downloadProgress.collectAsState()
     val catalogRefresh by modelManager.refreshVersion.collectAsState()
     val isRecording by asrEngine.isRecording.collectAsState()
@@ -225,52 +231,29 @@ private fun TinyFlowApp(
                 hasMicPermission = ContextCompat.checkSelfPermission(
                     context, Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
-                hasOverlayPermission = Settings.canDrawOverlays(context)
-                hasAccessibility = TinyFlowAccessibilityService.isServiceEnabled()
+                imeEnabled = isTinyFlowImeEnabled(context)
+                imeSelected = isTinyFlowImeSelected(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
-        hasMicPermission = result[Manifest.permission.RECORD_AUDIO] == true ||
+    val micLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMicPermission = granted ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
     }
 
-    fun requestMicAndNotif() {
-        val perms = buildList {
-            add(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }.toTypedArray()
-        permissionLauncher.launch(perms)
+    fun openImeSettings() {
+        context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
     }
 
-    fun toggleBubble(enable: Boolean) {
-        if (enable) {
-            if (!hasMicPermission) {
-                requestMicAndNotif()
-                return
-            }
-            if (!hasOverlayPermission) {
-                context.startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:${context.packageName}"),
-                    )
-                )
-                return
-            }
-            val intent = Intent(context, FloatingBubbleService::class.java)
-            ContextCompat.startForegroundService(context, intent)
-        } else {
-            context.stopService(Intent(context, FloatingBubbleService::class.java))
-        }
+    fun showImePicker() {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.showInputMethodPicker()
     }
 
     Box(
@@ -337,37 +320,41 @@ private fun TinyFlowApp(
                     }
                 }
 
-                // Floating Pill toggle chip
+                // Voice Keyboard quick action chip
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(
-                            if (bubbleRunning) Color(0xFF0D2834) else ObsidianColors.SurfaceElevated
+                            if (imeEnabled) Color(0xFF0D2834) else ObsidianColors.SurfaceElevated
                         )
                         .border(
                             1.dp,
-                            if (bubbleRunning) ObsidianColors.Cyan.copy(alpha = 0.6f)
+                            if (imeEnabled) ObsidianColors.Cyan.copy(alpha = 0.6f)
                             else ObsidianColors.Border,
                             CircleShape,
                         )
-                        .clickable { toggleBubble(!bubbleRunning) }
+                        .clickable {
+                            if (!imeEnabled) openImeSettings() else showImePicker()
+                        }
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (bubbleRunning) ObsidianColors.Emerald else ObsidianColors.TextMuted
-                            )
+                    Icon(
+                        imageVector = if (imeEnabled) Icons.Rounded.SwapHoriz else Icons.Rounded.Keyboard,
+                        contentDescription = null,
+                        tint = if (imeEnabled) ObsidianColors.Cyan else ObsidianColors.TextSecondary,
+                        modifier = Modifier.size(15.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (bubbleRunning) "Pill On" else "Pill Off",
+                        text = when {
+                            imeSelected -> "Active KB"
+                            imeEnabled -> "Switch KB"
+                            else -> "Enable KB"
+                        },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (bubbleRunning) ObsidianColors.Cyan else ObsidianColors.TextSecondary,
+                        color = if (imeEnabled) ObsidianColors.Cyan else ObsidianColors.TextSecondary,
                     )
                 }
             }
@@ -382,7 +369,7 @@ private fun TinyFlowApp(
                 }
             }
 
-            // Screen content
+            // Content
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -392,8 +379,7 @@ private fun TinyFlowApp(
                     AppTab.HOME -> HomeScreen(
                         dictations = dictations,
                         hasMicPermission = hasMicPermission,
-                        hasOverlayPermission = hasOverlayPermission,
-                        hasAccessibility = hasAccessibility,
+                        imeEnabled = imeEnabled,
                         hasSpeechPack = downloadedCount > 0 && modelManager.hasRequiredHelpers(),
                         isRecording = isRecording,
                         liveAmp = liveAmp,
@@ -401,31 +387,18 @@ private fun TinyFlowApp(
                         engineStatus = engineStatus,
                         activeLang = activeLang,
                         prefsState = prefsState,
-                        onRequestMic = { requestMicAndNotif() },
-                        onOpenOverlaySettings = {
-                            context.startActivity(
-                                Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:${context.packageName}"),
-                                )
-                            )
-                        },
-                        onOpenAccessibilitySettings = {
-                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        },
+                        onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        onEnableKeyboard = { openImeSettings() },
+                        onSwitchKeyboard = { showImePicker() },
                         onGoToModels = { selectedTab = AppTab.MODELS },
                         onToggleRecord = {
                             if (!hasMicPermission) {
-                                requestMicAndNotif()
+                                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 return@HomeScreen
                             }
                             if (downloadedCount == 0 || !modelManager.hasRequiredHelpers()) {
                                 selectedTab = AppTab.MODELS
-                                Toast.makeText(
-                                    context,
-                                    "Download a TinyASR pack first",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
+                                Toast.makeText(context, "Download a TinyASR pack first", Toast.LENGTH_SHORT).show()
                                 return@HomeScreen
                             }
                             scope.launch {
@@ -466,7 +439,7 @@ private fun TinyFlowApp(
                                 }
                             }
                         },
-                        onCopy = { text -> copyToClipboard(context, text) },
+                        onCopy = { copyToClipboard(context, it) },
                         onDelete = { entry -> scope.launch { db.dictationDao().delete(entry) } },
                     )
 
@@ -485,24 +458,15 @@ private fun TinyFlowApp(
                                 ).show()
                             }
                         },
-                        onSelectLanguage = { code ->
-                            scope.launch { prefs.setActiveLanguage(code) }
-                        },
+                        onSelectLanguage = { code -> scope.launch { prefs.setActiveLanguage(code) } },
                         onDownload = { code ->
                             scope.launch {
-                                val ok = modelManager.downloadLanguagePack(code)
-                                if (ok) {
-                                    Toast.makeText(
-                                        context,
-                                        "${code.uppercase()} ready offline",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
+                                if (modelManager.downloadLanguagePack(code)) {
+                                    Toast.makeText(context, "${code.uppercase()} ready offline", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         },
-                        onDeletePack = { fileName ->
-                            modelManager.deletePack(fileName)
-                        },
+                        onDeletePack = { modelManager.deletePack(it) },
                     )
 
                     AppTab.LIBRARY -> LibraryScreen(
@@ -515,9 +479,7 @@ private fun TinyFlowApp(
                                 )
                             }
                         },
-                        onDeleteTerm = { term ->
-                            scope.launch { db.libraryDao().deleteTerm(term) }
-                        },
+                        onDeleteTerm = { term -> scope.launch { db.libraryDao().deleteTerm(term) } },
                         onAddSnippet = { trigger, expansion ->
                             scope.launch {
                                 db.libraryDao().upsertSnippet(
@@ -525,23 +487,18 @@ private fun TinyFlowApp(
                                 )
                             }
                         },
-                        onDeleteSnippet = { snippet ->
-                            scope.launch { db.libraryDao().deleteSnippet(snippet) }
-                        },
+                        onDeleteSnippet = { snip -> scope.launch { db.libraryDao().deleteSnippet(snip) } },
                     )
 
                     AppTab.SETTINGS -> SettingsScreen(
                         prefsState = prefsState,
                         hasMic = hasMicPermission,
-                        hasOverlay = hasOverlayPermission,
-                        hasAccessibility = hasAccessibility,
+                        imeEnabled = imeEnabled,
+                        imeSelected = imeSelected,
                         onSetStyle = { scope.launch { prefs.setActiveStyle(it) } },
                         onSetAutoPunctuation = { scope.launch { prefs.setAutoPunctuation(it) } },
                         onSetSmartFormatting = { scope.launch { prefs.setSmartFormatting(it) } },
                         onSetTinyPar = { scope.launch { prefs.setTinyParEnabled(it) } },
-                        onSetOpacity = { scope.launch { prefs.setBubbleOpacity(it) } },
-                        onSetDockEdge = { scope.launch { prefs.setDockEdge(it) } },
-                        onSetOnlyOnCursor = { scope.launch { prefs.setOnlyShowOnTextCursor(it) } },
                         onSetHaptics = { scope.launch { prefs.setHapticsEnabled(it) } },
                         onSetThreads = { scope.launch { prefs.setTinyAsrThreads(it) } },
                         onClearHistory = {
@@ -550,18 +507,9 @@ private fun TinyFlowApp(
                                 Toast.makeText(context, "History cleared", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        onOpenOverlay = {
-                            context.startActivity(
-                                Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:${context.packageName}"),
-                                )
-                            )
-                        },
-                        onOpenAccessibility = {
-                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        },
-                        onRequestMic = { requestMicAndNotif() },
+                        onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        onEnableKeyboard = { openImeSettings() },
+                        onSwitchKeyboard = { showImePicker() },
                     )
                 }
             }
@@ -601,12 +549,7 @@ private fun TinyFlowApp(
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.label,
-                                tint = tint,
-                                modifier = Modifier.size(19.dp),
-                            )
+                            Icon(tab.icon, tab.label, tint = tint, modifier = Modifier.size(19.dp))
                             if (active) {
                                 Spacer(Modifier.width(6.dp))
                                 Text(
@@ -630,8 +573,7 @@ private fun TinyFlowApp(
 private fun HomeScreen(
     dictations: List<DictationEntity>,
     hasMicPermission: Boolean,
-    hasOverlayPermission: Boolean,
-    hasAccessibility: Boolean,
+    imeEnabled: Boolean,
     hasSpeechPack: Boolean,
     isRecording: Boolean,
     liveAmp: Float,
@@ -640,8 +582,8 @@ private fun HomeScreen(
     activeLang: String,
     prefsState: TinyFlowPrefsState,
     onRequestMic: () -> Unit,
-    onOpenOverlaySettings: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
+    onEnableKeyboard: () -> Unit,
+    onSwitchKeyboard: () -> Unit,
     onGoToModels: () -> Unit,
     onToggleRecord: () -> Unit,
     onCopy: (String) -> Unit,
@@ -666,8 +608,7 @@ private fun HomeScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Quick setup checklist (only while incomplete)
-        if (!hasMicPermission || !hasOverlayPermission || !hasAccessibility || !hasSpeechPack) {
+        if (!hasMicPermission || !imeEnabled || !hasSpeechPack) {
             item {
                 Column(
                     modifier = Modifier
@@ -693,18 +634,16 @@ private fun HomeScreen(
                         if (!hasMicPermission) {
                             SetupChip("Allow Mic", Icons.Rounded.Mic, onRequestMic)
                         }
-                        if (!hasOverlayPermission) {
-                            SetupChip("Overlay", Icons.Rounded.Layers, onOpenOverlaySettings)
-                        }
-                        if (!hasAccessibility) {
-                            SetupChip("Auto-Insert", Icons.Rounded.AccessibilityNew, onOpenAccessibilitySettings)
+                        if (!imeEnabled) {
+                            SetupChip("Enable Voice KB", Icons.Rounded.Keyboard, onEnableKeyboard)
+                        } else {
+                            SetupChip("Switch KB", Icons.Rounded.SwapHoriz, onSwitchKeyboard)
                         }
                     }
                 }
             }
         }
 
-        // Hero quick-dictate card
         item {
             DictationHeroCard(
                 isRecording = isRecording,
@@ -718,7 +657,6 @@ private fun HomeScreen(
             )
         }
 
-        // Compact insights strip
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -735,7 +673,6 @@ private fun HomeScreen(
             }
         }
 
-        // History header & search
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -788,7 +725,7 @@ private fun HomeScreen(
                     Text("No transcripts yet", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Tap the mic above or turn on the floating pill to dictate into any app.",
+                        "Tap the mic above or switch to TinyFlow Voice Keyboard in any app (🌐 icon).",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -867,7 +804,6 @@ private fun DictationHeroCard(
 
         Spacer(Modifier.height(14.dp))
 
-        // Live waveform visualizer
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -966,36 +902,18 @@ private fun TranscriptCard(
             }
             Row {
                 IconButton(onClick = onCopy, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        Icons.Rounded.ContentCopy,
-                        "Copy",
-                        tint = ObsidianColors.TextSecondary,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Icon(Icons.Rounded.ContentCopy, "Copy", tint = ObsidianColors.TextSecondary, modifier = Modifier.size(16.dp))
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        Icons.Rounded.DeleteOutline,
-                        "Delete",
-                        tint = ObsidianColors.TextMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Icon(Icons.Rounded.DeleteOutline, "Delete", tint = ObsidianColors.TextMuted, modifier = Modifier.size(16.dp))
                 }
             }
         }
         Spacer(Modifier.height(6.dp))
-        Text(
-            text = entry.refinedText,
-            style = MaterialTheme.typography.bodyMedium,
-            color = ObsidianColors.TextPrimary,
-        )
+        Text(entry.refinedText, style = MaterialTheme.typography.bodyMedium, color = ObsidianColors.TextPrimary)
         if (entry.rawText.isNotBlank() && entry.rawText != entry.refinedText) {
             Spacer(Modifier.height(6.dp))
-            Text(
-                text = "${entry.durationSec}s · ${entry.wordCount} words",
-                style = MaterialTheme.typography.bodySmall,
-                color = ObsidianColors.TextMuted,
-            )
+            Text("${entry.durationSec}s · ${entry.wordCount} words", style = MaterialTheme.typography.bodySmall, color = ObsidianColors.TextMuted)
         }
     }
 }
@@ -1035,10 +953,7 @@ private fun ModelsScreen(
             ) {
                 Column {
                     Text("Telegram TinyASR", style = MaterialTheme.typography.headlineSmall)
-                    Text(
-                        "${rows.size} languages · ${downloadedMb} MB offline",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    Text("${rows.size} languages · $downloadedMb MB offline", style = MaterialTheme.typography.bodySmall)
                 }
                 IconButton(onClick = onRefreshCatalog) {
                     Icon(Icons.Rounded.Refresh, "Refresh", tint = ObsidianColors.Cyan)
@@ -1046,7 +961,6 @@ private fun ModelsScreen(
             }
         }
 
-        // Auto-detect card
         item {
             val isAuto = activeLanguageCode.equals("auto", ignoreCase = true)
             Row(
@@ -1082,7 +996,6 @@ private fun ModelsScreen(
             }
         }
 
-        // Quick preset chips
         item {
             val presets = remember(rows) { rows.filter { it.baseCode in setOf("en", "hi", "mr", "ur", "es", "fr") } }
             Row(
@@ -1095,8 +1008,7 @@ private fun ModelsScreen(
                         label = label,
                         icon = if (preset.isDownloaded) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
                         onClick = {
-                            if (preset.isDownloaded) onSelectLanguage(preset.code)
-                            else onDownload(preset.code)
+                            if (preset.isDownloaded) onSelectLanguage(preset.code) else onDownload(preset.code)
                         },
                     )
                 }
@@ -1164,29 +1076,13 @@ private fun ModelsScreen(
                             if (selected) "Active" else "Ready",
                             if (selected) ObsidianColors.Cyan else ObsidianColors.Emerald,
                         )
-                        IconButton(
-                            onClick = { onDeletePack(row.packFileName) },
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(
-                                Icons.Rounded.DeleteOutline,
-                                "Delete",
-                                tint = ObsidianColors.TextMuted,
-                                modifier = Modifier.size(16.dp),
-                            )
+                        IconButton(onClick = { onDeletePack(row.packFileName) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.DeleteOutline, "Delete", tint = ObsidianColors.TextMuted, modifier = Modifier.size(16.dp))
                         }
                     }
                 } else {
-                    IconButton(
-                        onClick = { onDownload(row.code) },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.Download,
-                            "Download",
-                            tint = ObsidianColors.Cyan,
-                            modifier = Modifier.size(20.dp),
-                        )
+                    IconButton(onClick = { onDownload(row.code) }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Download, "Download", tint = ObsidianColors.Cyan, modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -1206,7 +1102,7 @@ private fun LibraryScreen(
     onAddSnippet: (String, String) -> Unit,
     onDeleteSnippet: (SnippetEntity) -> Unit,
 ) {
-    var mode by remember { mutableIntStateOf(0) } // 0 = Dictionary, 1 = Snippets
+    var mode by remember { mutableIntStateOf(0) }
     var showAddDialog by remember { mutableStateOf(false) }
 
     Column(
@@ -1331,12 +1227,7 @@ private fun LibraryScreen(
                         ) {
                             BadgeChip("\"${snip.triggerPhrase}\"", ObsidianColors.Indigo)
                             IconButton(onClick = { onDeleteSnippet(snip) }, modifier = Modifier.size(30.dp)) {
-                                Icon(
-                                    Icons.Rounded.DeleteOutline,
-                                    "Delete",
-                                    tint = ObsidianColors.TextMuted,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                                Icon(Icons.Rounded.DeleteOutline, "Delete", tint = ObsidianColors.TextMuted, modifier = Modifier.size(16.dp))
                             }
                         }
                         Spacer(Modifier.height(6.dp))
@@ -1354,9 +1245,7 @@ private fun LibraryScreen(
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
             containerColor = ObsidianColors.SurfaceElevated,
-            title = {
-                Text(if (mode == 0) "Add Dictionary Term" else "Add Voice Snippet")
-            },
+            title = { Text(if (mode == 0) "Add Dictionary Term" else "Add Voice Snippet") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -1368,9 +1257,7 @@ private fun LibraryScreen(
                     OutlinedTextField(
                         value = fieldB,
                         onValueChange = { fieldB = it },
-                        label = {
-                            Text(if (mode == 0) "Misspelling to replace (optional)" else "Expanded text")
-                        },
+                        label = { Text(if (mode == 0) "Misspelling to replace (optional)" else "Expanded text") },
                         maxLines = if (mode == 0) 1 else 4,
                     )
                 }
@@ -1402,21 +1289,18 @@ private fun LibraryScreen(
 private fun SettingsScreen(
     prefsState: TinyFlowPrefsState,
     hasMic: Boolean,
-    hasOverlay: Boolean,
-    hasAccessibility: Boolean,
+    imeEnabled: Boolean,
+    imeSelected: Boolean,
     onSetStyle: (String) -> Unit,
     onSetAutoPunctuation: (Boolean) -> Unit,
     onSetSmartFormatting: (Boolean) -> Unit,
     onSetTinyPar: (Boolean) -> Unit,
-    onSetOpacity: (Int) -> Unit,
-    onSetDockEdge: (DockEdge) -> Unit,
-    onSetOnlyOnCursor: (Boolean) -> Unit,
     onSetHaptics: (Boolean) -> Unit,
     onSetThreads: (Int) -> Unit,
     onClearHistory: () -> Unit,
-    onOpenOverlay: () -> Unit,
-    onOpenAccessibility: () -> Unit,
     onRequestMic: () -> Unit,
+    onEnableKeyboard: () -> Unit,
+    onSwitchKeyboard: () -> Unit,
 ) {
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
@@ -1424,7 +1308,6 @@ private fun SettingsScreen(
     ) {
         item { Text("Settings", style = MaterialTheme.typography.headlineSmall) }
 
-        // Formatting style
         item {
             SettingsCard("Writing Style & Formatting") {
                 Row(
@@ -1453,58 +1336,10 @@ private fun SettingsScreen(
                 ToggleRow("Auto-punctuation", prefsState.autoPunctuation, onSetAutoPunctuation)
                 ToggleRow("Smart self-corrections & lists", prefsState.smartFormatting, onSetSmartFormatting)
                 ToggleRow("Paragraph splitting (tinypar)", prefsState.tinyParEnabled, onSetTinyPar)
-            }
-        }
-
-        // Floating pill
-        item {
-            SettingsCard("Floating Pill") {
-                Text(
-                    "Opacity: ${prefsState.bubbleOpacity}%",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Slider(
-                    value = prefsState.bubbleOpacity.toFloat(),
-                    onValueChange = { onSetOpacity(it.toInt()) },
-                    valueRange = 40f..100f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = ObsidianColors.Cyan,
-                        activeTrackColor = ObsidianColors.Cyan,
-                    ),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DockEdge.entries.forEach { edge ->
-                        val active = prefsState.dockEdge == edge
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (active) Color(0xFF0D2834) else ObsidianColors.SurfaceHighest)
-                                .border(
-                                    1.dp,
-                                    if (active) ObsidianColors.Cyan else ObsidianColors.Border,
-                                    RoundedCornerShape(12.dp),
-                                )
-                                .clickable { onSetDockEdge(edge) }
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                "Dock ${edge.name.lowercase().replaceFirstChar { it.uppercaseChar() }}",
-                                color = if (active) ObsidianColors.Cyan else ObsidianColors.TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                ToggleRow("Only show when typing", prefsState.onlyShowOnTextCursor, onSetOnlyOnCursor)
                 ToggleRow("Haptic feedback", prefsState.hapticsEnabled, onSetHaptics)
             }
         }
 
-        // TinyASR Performance
         item {
             SettingsCard("TinyASR Engine Threads") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1535,12 +1370,19 @@ private fun SettingsScreen(
             }
         }
 
-        // Permissions
         item {
-            SettingsCard("Permissions") {
-                PermRow("Microphone", hasMic, onRequestMic)
-                PermRow("Display Over Other Apps", hasOverlay, onOpenOverlay)
-                PermRow("Accessibility Auto-Insert", hasAccessibility, onOpenAccessibility)
+            SettingsCard("Setup & Privacy") {
+                Text(
+                    "TinyFlow uses a standard Android Voice Keyboard instead of Accessibility or Overlay permissions — it never reads your screen.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                PermRow("Microphone", hasMic, "Allow", onRequestMic)
+                PermRow(
+                    "TinyFlow Voice Keyboard",
+                    imeEnabled,
+                    if (imeSelected) "Active" else if (imeEnabled) "Switch" else "Enable",
+                    if (!imeEnabled) onEnableKeyboard else onSwitchKeyboard,
+                )
             }
         }
 
@@ -1601,7 +1443,7 @@ private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 }
 
 @Composable
-private fun PermRow(label: String, granted: Boolean, onClick: () -> Unit) {
+private fun PermRow(label: String, ok: Boolean, actionLabel: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1613,8 +1455,8 @@ private fun PermRow(label: String, granted: Boolean, onClick: () -> Unit) {
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium)
         BadgeChip(
-            if (granted) "Granted" else "Enable",
-            if (granted) ObsidianColors.Emerald else ObsidianColors.Amber,
+            if (ok && actionLabel == "Allow") "Granted" else actionLabel,
+            if (ok) ObsidianColors.Emerald else ObsidianColors.Amber,
         )
     }
 }
