@@ -35,7 +35,6 @@ import androidx.core.app.NotificationCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.tinyflow.app.MainActivity
-import com.tinyflow.app.accessibility.TinyFlowAccessibilityService
 import com.tinyflow.app.asr.TinyAsrEngine
 import com.tinyflow.app.asr.TinyAsrModelManager
 import com.tinyflow.app.data.DictationEntity
@@ -50,7 +49,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -165,29 +163,12 @@ class FloatingBarService : LifecycleService() {
 
     private fun observeState() {
         lifecycleScope.launch {
-            combine(
-                prefs.prefsFlow,
-                TinyFlowAccessibilityService.isCursorActive,
-                TinyFlowAccessibilityService.isSensitiveField,
-                TinyFlowAccessibilityService.imeTopPx,
-            ) { p, cursorActive, sensitive, imeTop ->
-                Quad(p, cursorActive, sensitive, imeTop)
-            }.collect { (p, cursorActive, sensitive, imeTop) ->
+            prefs.prefsFlow.collect { p ->
                 val positionChanged = latestPrefs.dockSide != p.dockSide ||
-                    abs(latestPrefs.barYFraction - p.barYFraction) > 0.01f ||
-                    currentImeTopPx != imeTop
+                    abs(latestPrefs.barYFraction - p.barYFraction) > 0.01f
                 latestPrefs = p
-                currentImeTopPx = imeTop
                 pillView?.opacityFactor = p.barOpacity / 100f
-
-                val shouldShow = when {
-                    uiState != VoicePillState.IDLE -> true
-                    sensitive -> false
-                    !p.onlyShowOnCursor -> true
-                    !TinyFlowAccessibilityService.isServiceEnabled() -> true
-                    else -> cursorActive
-                }
-                pillView?.visibility = if (shouldShow) View.VISIBLE else View.GONE
+                pillView?.visibility = View.VISIBLE
                 if (positionChanged) {
                     applyLayoutForState(uiState)
                 }
@@ -200,8 +181,6 @@ class FloatingBarService : LifecycleService() {
             }
         }
     }
-
-    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     @SuppressLint("ClickableViewAccessibility")
     private fun createOverlayPill() {
@@ -401,8 +380,7 @@ class FloatingBarService : LifecycleService() {
 
             if (result.refinedText.isNotBlank()) {
                 val pasted = withContext(Dispatchers.Main) {
-                    TinyFlowAccessibilityService.insertAtActiveCursor(result.refinedText) ||
-                        TinyFlowVoiceImeService.tryInsertAtCursor(result.refinedText)
+                    TinyFlowVoiceImeService.tryInsertAtCursor(result.refinedText)
                 }
 
                 if (pasted) {

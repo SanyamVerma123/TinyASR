@@ -44,18 +44,5 @@
                 android:name="android.view.im"
                 android:resource="@xml/tinyflow_ime" />
         </service>
-
-        <service
-            android:name=".accessibility.TinyFlowAccessibilityService"
-            android:exported="true"
-            android:label="TinyFlow Smart Cursor"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/tinyflow_accessibility_config" />
-        </service>
     </application>
 </manifest>
