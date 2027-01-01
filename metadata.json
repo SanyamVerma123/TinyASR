@@ -1,6 +1,0 @@
-{
-  "name": "TinyFlow",
-  "description": "Airy light-glassmorphism voice dictation app with an edge-docked floating bar, local & AI refinement models, dictation history, and custom voice library.",
-  "requestFramePermissions": ["microphone"],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

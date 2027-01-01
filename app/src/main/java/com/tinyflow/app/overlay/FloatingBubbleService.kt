@@ -1,84 +1,49 @@
 package com.tinyflow.app.overlay
 
 import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.widget.Toast
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.setViewTreeLifecycleOwner
-import androidx.savedstate.SavedStateRegistry
-import androidx.savedstate.SavedStateRegistryController
-import androidx.savedstate.SavedStateRegistryOwner
-import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import com.tinyflow.app.R
+import com.tinyflow.app.MainActivity
 import com.tinyflow.app.accessibility.TinyFlowAccessibilityService
-import com.tinyflow.app.asr.LocalDictationRefiner
 import com.tinyflow.app.asr.TinyAsrEngine
 import com.tinyflow.app.asr.TinyAsrModelManager
 import com.tinyflow.app.data.DictationEntity
 import com.tinyflow.app.data.DockEdge
 import com.tinyflow.app.data.TinyFlowDatabase
-import com.tinyflow.app.data.TinyFlowPreferences
 import com.tinyflow.app.data.TinyFlowPrefsState
-import kotlinx.coroutines.Job
+import com.tinyflow.app.data.TinyFlowPreferences
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -86,581 +51,601 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.sin
 
-enum class BubblePhase { COLLAPSED, LISTENING, PROCESSING }
+enum class PillUiState {
+    IDLE,
+    LISTENING,
+    PROCESSING,
+    SUCCESS,
+    ERROR,
+}
 
 /**
- * Foreground WindowManager overlay service powered exclusively by TinyASR INT4 + tinylid auto-detect
- * and HuggingFace model pack downloads (no Android built-in SpeechRecognizer).
+ * Floating Obsidian + Electric Cyan / Soft Indigo glassmorphic Flow Pill.
+ * - Ultra-lightweight 60fps custom View (zero Compose overlay jank or memory overhead).
+ * - Tap when idle to start hands-free streaming TinyASR dictation.
+ * - Tap right side (✓) while listening to finish & format, or left side (✕) to cancel.
+ * - Animated Cyan→Indigo→Violet sweeping gradient border while formatting.
+ * - Drag to reposition along left/right screen edges with smooth snap.
  */
-class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner {
-
-    private val savedStateController = SavedStateRegistryController.create(this)
-    override val savedStateRegistry: SavedStateRegistry
-        get() = savedStateController.savedStateRegistry
+class FloatingBubbleService : LifecycleService() {
 
     private lateinit var windowManager: WindowManager
-    private lateinit var layoutParams: WindowManager.LayoutParams
-    private lateinit var overlayView: ComposeView
     private lateinit var prefs: TinyFlowPreferences
-    private lateinit var database: TinyFlowDatabase
+    private lateinit var db: TinyFlowDatabase
     private lateinit var modelManager: TinyAsrModelManager
-    private lateinit var tinyAsrEngine: TinyAsrEngine
+    private lateinit var asrEngine: TinyAsrEngine
 
-    companion object {
-        const val ACTION_STOP = "com.tinyflow.app.action.STOP_OVERLAY"
-        private val _isServiceRunning = MutableStateFlow(false)
-        val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
-    }
+    private var pillView: FlowPillView? = null
+    private var params: WindowManager.LayoutParams? = null
 
-    private var partialJob: Job? = null
-    private var lidJob: Job? = null
-    private var bubblePhase by mutableStateOf(BubblePhase.COLLAPSED)
-    private var isStartingMic by mutableStateOf(false)
-    private var dockEdge by mutableStateOf(DockEdge.RIGHT)
-    private var liveTranscript by mutableStateOf("")
-    private var listeningStartMillis = 0L
-
-    private val edgeMarginPx: Int
-        get() = (14 * resources.displayMetrics.density).roundToInt()
-
-    private val collapsedSizePx: Int
-        get() = (56 * resources.displayMetrics.density).roundToInt()
-
-    private val expandedWidthPx: Int
-        get() = (224 * resources.displayMetrics.density).roundToInt()
+    private var latestPrefs = TinyFlowPrefsState()
+    private var uiState = PillUiState.IDLE
+    private var isAdded = false
+    private var screenW = 1080
+    private var screenH = 2200
 
     override fun onCreate() {
         super.onCreate()
-        savedStateController.performRestore(null)
-        prefs = TinyFlowPreferences(this)
-        database = TinyFlowDatabase.getInstance(this)
-        modelManager = TinyAsrModelManager(this)
-        tinyAsrEngine = TinyAsrEngine(modelManager)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        prefs = TinyFlowPreferences(this)
+        db = TinyFlowDatabase.getInstance(this)
+        modelManager = TinyAsrModelManager(this)
+        asrEngine = TinyAsrEngine(this, modelManager)
 
-        startForegroundNotification()
-        setupOverlayWindow()
-        _isServiceRunning.value = true
+        val dm = resources.displayMetrics
+        screenW = dm.widthPixels
+        screenH = dm.heightPixels
 
-        lifecycleScope.launch {
-            val initial = prefs.prefsFlow.first()
-            dockEdge = initial.dockEdge
-            reanchorForState(expanded = false)
-
-            combine(
-                prefs.prefsFlow,
-                TinyFlowAccessibilityService.isCursorOrKeyboardActive,
-            ) { prefState, cursorActive ->
-                !prefState.onlyShowOnTextCursor || cursorActive || bubblePhase != BubblePhase.COLLAPSED
-            }.collect { shouldShow ->
-                overlayView.visibility = if (shouldShow) View.VISIBLE else View.GONE
-            }
-        }
-    }
-
-    private fun setupOverlayWindow() {
-        val screenWidth = resources.displayMetrics.widthPixels
-        layoutParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = screenWidth - edgeMarginPx - collapsedSizePx
-            y = (resources.displayMetrics.heightPixels * 0.60f).roundToInt()
-        }
-
-        overlayView = ComposeView(this).apply {
-            visibility = View.GONE
-            setViewTreeLifecycleOwner(this@FloatingBubbleService)
-            setViewTreeSavedStateRegistryOwner(this@FloatingBubbleService)
-            setContent {
-                val prefState by prefs.prefsFlow.collectAsState(initial = TinyFlowPrefsState())
-                FloatingBubblePill(
-                    phase = bubblePhase,
-                    isStarting = isStartingMic,
-                    transparencyPercent = prefState.bubbleTransparency,
-                    dockEdge = dockEdge,
-                    onTap = ::handleSingleTap,
-                    onDrag = ::handleDragDelta,
-                    onDragEnd = ::snapToNearestEdge,
-                )
-            }
-        }
-        windowManager.addView(overlayView, layoutParams)
+        startAsForeground()
+        _isRunning.value = true
+        createOverlayView()
+        observeState()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
         if (intent?.action == ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY
         }
-        return super.onStartCommand(intent, flags, startId)
-    }
-
-    private fun handleSingleTap() {
-        if (isStartingMic) return
-        when (bubblePhase) {
-            BubblePhase.COLLAPSED -> startListening()
-            BubblePhase.LISTENING -> stopAndProcess()
-            BubblePhase.PROCESSING -> Unit
-        }
-    }
-
-    private fun startListening() {
-        // Stay cleanly collapsed while loading the model and opening AudioRecord
-        // so the pill never flashes "TinyASR refining…" or expands twice before speaking.
-        isStartingMic = true
-        liveTranscript = ""
-
-        lifecycleScope.launch {
-            val currentPrefs = prefs.prefsFlow.first()
-            if (!modelManager.isPackInstalled(currentPrefs.activeSpeechModelId)) {
-                modelManager.installPackWithCoreModules(currentPrefs.activeSpeechModelId)
-            }
-
-            if (!TinyAsrEngine.isNativeLoaded) {
-                isStartingMic = false
-                Toast.makeText(
-                    this@FloatingBubbleService,
-                    "Add libtinyasr.a native library to enable on-device speech",
-                    Toast.LENGTH_LONG,
-                ).show()
-                return@launch
-            }
-
-            val initialized = tinyAsrEngine.ensureInitialized(
-                packId = currentPrefs.activeSpeechModelId,
-                useVad = currentPrefs.tinyAsrVadEnabled,
-                useLid = true,
-                usePar = currentPrefs.tinyAsrParEnabled,
-                threads = currentPrefs.tinyAsrThreads,
-            )
-            if (!initialized) {
-                isStartingMic = false
-                bubblePhase = BubblePhase.COLLAPSED
-                reanchorForState(expanded = false)
-                Toast.makeText(
-                    this@FloatingBubbleService,
-                    "Unable to initialize TinyASR model pack",
-                    Toast.LENGTH_SHORT,
-                ).show()
-                return@launch
-            }
-
-            partialJob?.cancel()
-            partialJob = launch {
-                tinyAsrEngine.partialTranscript.collect { text ->
-                    if (text.isNotBlank()) liveTranscript = text
-                }
-            }
-
-            lidJob?.cancel()
-            lidJob = launch {
-                tinyAsrEngine.detectedLanguage.collect { iso ->
-                    if (!iso.isNullOrBlank()) {
-                        val wasMissing = !modelManager.isPackInstalled(
-                            com.tinyflow.app.asr.TinyAsrCatalog.resolvePackForLanguage(iso).id
-                        )
-                        val matchedPack = modelManager.ensurePackForAutoDetectedLanguage(
-                            isoCode = iso,
-                            autoDownload = true,
-                        )
-                        if (matchedPack != null && matchedPack.id != currentPrefs.activeSpeechModelId) {
-                            prefs.setSpeechModel(matchedPack.id)
-                            if (wasMissing) {
-                                Toast.makeText(
-                                    this@FloatingBubbleService,
-                                    "Detected $iso — downloaded ${matchedPack.extractedName}",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        }
-                    }
-                }
-            }
-
-            val started = tinyAsrEngine.startStreaming(lifecycleScope, cacheDir = cacheDir)
-            isStartingMic = false
-            if (!started) {
-                Toast.makeText(
-                    this@FloatingBubbleService,
-                    "Microphone unavailable — check recording permission",
-                    Toast.LENGTH_SHORT,
-                ).show()
-                return@launch
-            }
-
-            listeningStartMillis = System.currentTimeMillis()
-            bubblePhase = BubblePhase.LISTENING
-            reanchorForState(expanded = true)
-        }
-    }
-
-    private fun stopAndProcess() {
-        bubblePhase = BubblePhase.PROCESSING
-        val durationSec = ((System.currentTimeMillis() - listeningStartMillis) / 1000L).toInt().coerceAtLeast(1)
-
-        lifecycleScope.launch {
-            partialJob?.cancel()
-            partialJob = null
-            lidJob?.cancel()
-            lidJob = null
-
-            val capturedRaw = tinyAsrEngine.stopAndFinalize().ifBlank { liveTranscript }.trim()
-            if (capturedRaw.isEmpty()) {
-                Toast.makeText(
-                    this@FloatingBubbleService,
-                    "No speech captured — speak clearly while pill is open",
-                    Toast.LENGTH_SHORT,
-                ).show()
-                bubblePhase = BubblePhase.COLLAPSED
-                reanchorForState(expanded = false)
-                val prefsNow = prefs.prefsFlow.first()
-                val shouldStayVisible = !prefsNow.onlyShowOnTextCursor ||
-                    TinyFlowAccessibilityService.isCursorOrKeyboardActive.value
-                overlayView.visibility = if (shouldStayVisible) View.VISIBLE else View.GONE
-                return@launch
-            }
-
-            val currentPrefs = prefs.prefsFlow.first()
-            val vocabTerms = database.libraryDao().observeVocabulary().first()
-            val snippets = database.libraryDao().observeSnippets().first()
-            var prepared = capturedRaw
-            for (entry in vocabTerms) {
-                val canonical = entry.term.trim()
-                if (canonical.isEmpty()) continue
-                val aliases = listOf(canonical) + entry.phoneticHint.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                for (candidate in aliases) {
-                    val regex = Regex("\\b${Regex.escape(candidate)}\\b", RegexOption.IGNORE_CASE)
-                    prepared = prepared.replace(regex, canonical)
-                }
-            }
-            for (snippet in snippets) {
-                if (!snippet.enabled || snippet.triggerPhrase.isBlank()) continue
-                val regex = Regex("\\b${Regex.escape(snippet.triggerPhrase.trim())}\\b", RegexOption.IGNORE_CASE)
-                prepared = prepared.replace(regex, snippet.expansion.trim())
-            }
-
-            val refined = if (currentPrefs.activeRefinementModelId == "local-verbatim-tinyasr") {
-                prepared
-            } else {
-                LocalDictationRefiner.refine(
-                    rawText = prepared,
-                    styleId = currentPrefs.activeStyleId,
-                    autoPunctuation = currentPrefs.autoPunctuation,
-                    smartFormatting = currentPrefs.smartFormatting,
-                    splitParagraphs = currentPrefs.tinyAsrParEnabled,
-                )
-            }
-
-            database.dictationDao().insert(
-                DictationEntity(
-                    createdAtMillis = System.currentTimeMillis(),
-                    durationSec = durationSec,
-                    rawText = capturedRaw,
-                    refinedText = refined,
-                    styleName = currentPrefs.activeStyleId,
-                    modelName = "TinyASR INT4 (Auto-Detect) + Local Refiner",
-                )
-            )
-
-            val inserted = TinyFlowAccessibilityService.insertTextAtFocusedCursor(refined)
-            if (!inserted) {
-                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("TinyFlow Dictation", refined))
-                Toast.makeText(
-                    this@FloatingBubbleService,
-                    "No writing field active — copied to clipboard",
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
-
-            bubblePhase = BubblePhase.COLLAPSED
-            reanchorForState(expanded = false)
-            val shouldStayVisible = !currentPrefs.onlyShowOnTextCursor ||
-                TinyFlowAccessibilityService.isCursorOrKeyboardActive.value
-            overlayView.visibility = if (shouldStayVisible) View.VISIBLE else View.GONE
-        }
-    }
-
-    private fun handleDragDelta(dx: Float, dy: Float) {
-        val screenWidth = resources.displayMetrics.widthPixels
-        val screenHeight = resources.displayMetrics.heightPixels
-        val activeWidth = if (bubblePhase == BubblePhase.COLLAPSED) collapsedSizePx else expandedWidthPx
-        layoutParams.x = (layoutParams.x + dx.roundToInt())
-            .coerceIn(edgeMarginPx, screenWidth - edgeMarginPx - activeWidth)
-        layoutParams.y = (layoutParams.y + dy.roundToInt())
-            .coerceIn(edgeMarginPx, screenHeight - edgeMarginPx - collapsedSizePx)
-        windowManager.updateViewLayout(overlayView, layoutParams)
-    }
-
-    private fun snapToNearestEdge() {
-        val screenWidth = resources.displayMetrics.widthPixels
-        val activeWidth = if (bubblePhase == BubblePhase.COLLAPSED) collapsedSizePx else expandedWidthPx
-        val centerX = layoutParams.x + activeWidth / 2
-        val targetEdge = if (centerX < screenWidth / 2) DockEdge.LEFT else DockEdge.RIGHT
-        dockEdge = targetEdge
-
-        val targetX = if (targetEdge == DockEdge.LEFT) {
-            edgeMarginPx
-        } else {
-            screenWidth - edgeMarginPx - activeWidth
-        }
-
-        ValueAnimator.ofInt(layoutParams.x, targetX).apply {
-            duration = 180L
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { anim ->
-                layoutParams.x = anim.animatedValue as Int
-                windowManager.updateViewLayout(overlayView, layoutParams)
-            }
-            start()
-        }
-
-        lifecycleScope.launch { prefs.setDockEdge(targetEdge) }
-    }
-
-    private fun reanchorForState(expanded: Boolean) {
-        val screenWidth = resources.displayMetrics.widthPixels
-        val widthPx = if (expanded) expandedWidthPx else collapsedSizePx
-        layoutParams.x = if (dockEdge == DockEdge.LEFT) {
-            edgeMarginPx
-        } else {
-            (screenWidth - edgeMarginPx - widthPx).coerceAtLeast(edgeMarginPx)
-        }
-        windowManager.runCatchingSafe(overlayView, layoutParams)
-    }
-
-    private fun startForegroundNotification() {
-        val channelId = "tinyflow_overlay"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(
-                NotificationChannel(channelId, "TinyFlow Floating Bar", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
-        val notification = Notification.Builder(this, channelId)
-            .setContentTitle("TinyFlow Floating Bar")
-            .setContentText("TinyASR INT4 auto-detect active")
-            .setSmallIcon(R.drawable.ic_lotus)
-            .build()
-        startForeground(1001, notification)
-    }
-
-    private fun WindowManager.runCatchingSafe(view: View, params: WindowManager.LayoutParams) {
-        try {
-            if (view.isAttachedToWindow) {
-                updateViewLayout(view, params)
-            }
-        } catch (_: IllegalArgumentException) {
-            // View detached during shutdown
-        }
+        return START_STICKY
     }
 
     override fun onDestroy() {
+        _isRunning.value = false
+        asrEngine.releaseAll()
+        removeOverlayView()
         super.onDestroy()
-        _isServiceRunning.value = false
-        partialJob?.cancel()
-        lidJob?.cancel()
-        if (::tinyAsrEngine.isInitialized) {
-            tinyAsrEngine.release()
+    }
+
+    private fun startAsForeground() {
+        val mgr = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        val ch = NotificationChannel(
+            CHANNEL_ID,
+            "TinyFlow Bubble",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Keeps the floating TinyFlow dictation pill ready"
         }
-        if (::overlayView.isInitialized && overlayView.isAttachedToWindow) {
-            try {
-                windowManager.removeView(overlayView)
-            } catch (_: IllegalArgumentException) {
-                // Already removed
+        mgr.createNotificationChannel(ch)
+
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, FloatingBubbleService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("TinyFlow ready")
+            .setContentText("Tap the floating pill anywhere to dictate with TinyASR")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentIntent(openIntent)
+            .addAction(0, "Stop", stopIntent)
+            .setOngoing(true)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIF_ID,
+                notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            )
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private fun observeState() {
+        lifecycleScope.launch {
+            combine(
+                prefs.prefsFlow,
+                TinyFlowAccessibilityService.isCursorActive,
+                TinyFlowAccessibilityService.isSensitiveField,
+            ) { p, cursorActive, sensitive ->
+                Triple(p, cursorActive, sensitive)
+            }.collect { (p, cursorActive, sensitive) ->
+                latestPrefs = p
+                pillView?.opacityFactor = p.bubbleOpacity / 100f
+                val shouldShow = when {
+                    uiState != PillUiState.IDLE -> true
+                    sensitive -> false
+                    !p.onlyShowOnTextCursor -> true
+                    !TinyFlowAccessibilityService.isServiceEnabled() -> true
+                    else -> cursorActive
+                }
+                pillView?.visibility = if (shouldShow) View.VISIBLE else View.GONE
             }
         }
+
+        lifecycleScope.launch {
+            asrEngine.liveAmplitude.collect { amp ->
+                pillView?.amplitude = amp
+            }
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun createOverlayView() {
+        if (!Settings.canDrawOverlays(this)) return
+        val density = resources.displayMetrics.density
+        val initW = (IDLE_SIZE_DP * density).toInt()
+        val initH = (IDLE_SIZE_DP * density).toInt()
+
+        val lp = WindowManager.LayoutParams(
+            initW,
+            initH,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = screenW - initW - (14 * density).toInt()
+            y = (screenH * 0.56f).toInt()
+        }
+
+        val view = FlowPillView(this).apply {
+            var startX = 0
+            var startY = 0
+            var downRawX = 0f
+            var downRawY = 0f
+            var moved = false
+
+            setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        startX = lp.x
+                        startY = lp.y
+                        downRawX = ev.rawX
+                        downRawY = ev.rawY
+                        moved = false
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = ev.rawX - downRawX
+                        val dy = ev.rawY - downRawY
+                        if (abs(dx) > 10 || abs(dy) > 10) moved = true
+                        if (moved && uiState == PillUiState.IDLE) {
+                            lp.x = (startX + dx.toInt()).coerceIn(0, screenW - lp.width)
+                            lp.y = (startY + dy.toInt()).coerceIn(
+                                (48 * density).toInt(),
+                                screenH - lp.height - (64 * density).toInt(),
+                            )
+                            runCatching { windowManager.updateViewLayout(this, lp) }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (!moved) {
+                            handlePillTap(ev.x / width.coerceAtLeast(1))
+                        } else if (uiState == PillUiState.IDLE) {
+                            val snapRight = (lp.x + lp.width / 2) >= screenW / 2
+                            val edgePad = (12 * density).toInt()
+                            lp.x = if (snapRight) screenW - lp.width - edgePad else edgePad
+                            runCatching { windowManager.updateViewLayout(this, lp) }
+                            lifecycleScope.launch {
+                                prefs.setDockEdge(if (snapRight) DockEdge.RIGHT else DockEdge.LEFT)
+                            }
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+
+        params = lp
+        pillView = view
+        runCatching {
+            windowManager.addView(view, lp)
+            isAdded = true
+        }
+    }
+
+    private fun removeOverlayView() {
+        val v = pillView ?: return
+        if (isAdded) {
+            runCatching { windowManager.removeView(v) }
+            isAdded = false
+        }
+        pillView = null
+    }
+
+    private fun resizePill(widthDp: Float, heightDp: Float) {
+        val lp = params ?: return
+        val v = pillView ?: return
+        val d = resources.displayMetrics.density
+        val newW = (widthDp * d).toInt()
+        val newH = (heightDp * d).toInt()
+        val edgePad = (12 * d).toInt()
+
+        lp.width = newW
+        lp.height = newH
+        lp.x = if (latestPrefs.dockEdge == DockEdge.RIGHT) {
+            screenW - newW - edgePad
+        } else {
+            edgePad
+        }
+        runCatching { windowManager.updateViewLayout(v, lp) }
+    }
+
+    private fun setPillState(state: PillUiState) {
+        uiState = state
+        pillView?.state = state
+        when (state) {
+            PillUiState.IDLE -> resizePill(IDLE_SIZE_DP, IDLE_SIZE_DP)
+            PillUiState.LISTENING -> resizePill(LISTENING_W_DP, PILL_H_DP)
+            PillUiState.PROCESSING -> resizePill(PROCESSING_W_DP, PILL_H_DP)
+            PillUiState.SUCCESS, PillUiState.ERROR -> resizePill(IDLE_SIZE_DP, IDLE_SIZE_DP)
+        }
+    }
+
+    private fun handlePillTap(normalizedX: Float) {
+        when (uiState) {
+            PillUiState.IDLE -> startDictation()
+            PillUiState.LISTENING -> {
+                if (normalizedX < 0.28f) {
+                    cancelDictation()
+                } else {
+                    finishDictation()
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun startDictation() {
+        if (!modelManager.hasAnySpeechPack() || !modelManager.hasRequiredHelpers()) {
+            hapticTick()
+            Toast.makeText(
+                this,
+                "Download a TinyASR language pack in TinyFlow first",
+                Toast.LENGTH_SHORT,
+            ).show()
+            startActivity(
+                Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            return
+        }
+
+        hapticTick()
+        lifecycleScope.launch {
+            val vocab = db.libraryDao().observeVocabulary().first()
+            val ok = asrEngine.startListening(
+                preferredLanguage = latestPrefs.activeLanguageCode,
+                fallbackLanguage = latestPrefs.lastConfidentLanguage,
+                threads = latestPrefs.tinyAsrThreads,
+                usePara = latestPrefs.tinyParEnabled,
+                dictionaryTerms = vocab,
+            )
+            if (ok) {
+                setPillState(PillUiState.LISTENING)
+            } else {
+                setPillState(PillUiState.ERROR)
+                delay(900)
+                setPillState(PillUiState.IDLE)
+            }
+        }
+    }
+
+    private fun cancelDictation() {
+        hapticTick()
+        lifecycleScope.launch {
+            asrEngine.cancel()
+            setPillState(PillUiState.IDLE)
+        }
+    }
+
+    private fun finishDictation() {
+        hapticTick()
+        setPillState(PillUiState.PROCESSING)
+        lifecycleScope.launch {
+            val snippets = db.libraryDao().observeSnippets().first()
+            val vocab = db.libraryDao().observeVocabulary().first()
+            val result = asrEngine.stopAndTranscribe(
+                styleId = latestPrefs.activeStyleId,
+                autoPunctuation = latestPrefs.autoPunctuation,
+                smartFormatting = latestPrefs.smartFormatting,
+                usePara = latestPrefs.tinyParEnabled,
+                snippets = snippets,
+                dictionaryTerms = vocab,
+            )
+
+            if (result.refinedText.isNotBlank()) {
+                val inserted = withContext(Dispatchers.Main) {
+                    TinyFlowAccessibilityService.insertTextAtFocusedCursor(result.refinedText)
+                }
+                if (!inserted) {
+                    val clip = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clip.setPrimaryClip(ClipData.newPlainText("TinyFlow", result.refinedText))
+                    Toast.makeText(this@FloatingBubbleService, "Copied formatted text", Toast.LENGTH_SHORT).show()
+                }
+                db.dictationDao().insert(
+                    DictationEntity(
+                        createdAtMillis = System.currentTimeMillis(),
+                        durationSec = result.durationSec,
+                        rawText = result.rawText,
+                        refinedText = result.refinedText,
+                        styleName = latestPrefs.activeStyleId.removePrefix("style-").replaceFirstChar { it.uppercaseChar() },
+                        modelName = result.engineLabel,
+                        languageCode = result.detectedLanguage,
+                        wordCount = result.wordCount,
+                    ),
+                )
+                prefs.setLastConfidentLanguage(result.detectedLanguage)
+                setPillState(PillUiState.SUCCESS)
+                delay(750)
+            } else {
+                setPillState(PillUiState.ERROR)
+                delay(650)
+            }
+            setPillState(PillUiState.IDLE)
+        }
+    }
+
+    private fun hapticTick() {
+        if (!latestPrefs.hapticsEnabled) return
+        runCatching {
+            val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            }
+            vib.vibrate(VibrationEffect.createOneShot(22, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "tinyflow_overlay_channel"
+        private const val NOTIF_ID = 4201
+        const val ACTION_STOP = "com.tinyflow.app.ACTION_STOP_BUBBLE"
+
+        private const val IDLE_SIZE_DP = 52f
+        private const val PILL_H_DP = 46f
+        private const val LISTENING_W_DP = 172f
+        private const val PROCESSING_W_DP = 148f
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
     }
 }
 
-@Composable
-fun FloatingBubblePill(
-    phase: BubblePhase,
-    isStarting: Boolean = false,
-    transparencyPercent: Int,
-    dockEdge: DockEdge,
-    onTap: () -> Unit,
-    onDrag: (Float, Float) -> Unit,
-    onDragEnd: () -> Unit,
-) {
-    val t = transparencyPercent.coerceIn(0, 75) / 100f
-    val topAlpha = (0.94f - t * 0.90f + 0.04f).coerceIn(0.24f, 0.97f)
-    val bottomAlpha = (0.94f - t * 0.90f - 0.09f).coerceIn(0.20f, 0.92f)
-    val rimAlpha = (0.98f - t * 0.52f).coerceIn(0.45f, 0.98f)
-    val sheenAlpha = (0.90f - t * 0.65f).coerceIn(0.32f, 0.92f)
+/**
+ * Custom hardware-accelerated Dark Obsidian + Electric Cyan / Soft Indigo Glassmorphic Pill.
+ */
+private class FlowPillView(context: Context) : View(context) {
 
-    val isExpanded = phase != BubblePhase.COLLAPSED
-    val shape = RoundedCornerShape(28.dp)
+    var state: PillUiState = PillUiState.IDLE
+        set(value) {
+            field = value
+            invalidate()
+        }
 
-    var elapsedSeconds by remember { mutableIntStateOf(0) }
-    LaunchedEffect(phase) {
-        if (phase == BubblePhase.LISTENING) {
-            elapsedSeconds = 0
-            while (true) {
-                delay(1000L)
-                elapsedSeconds += 1
+    var amplitude: Float = 0f
+        set(value) {
+            field = field * 0.55f + value * 0.45f
+            if (state == PillUiState.LISTENING) invalidate()
+        }
+
+    var opacityFactor: Float = 0.92f
+        set(value) {
+            field = value.coerceIn(0.4f, 1f)
+            invalidate()
+        }
+
+    private var phase = 0f
+    private val rect = RectF()
+    private val shaderMatrix = Matrix()
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#E6F4FE")
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
+    }
+
+    private val sweepColors = intArrayOf(
+        Color.parseColor("#22D3EE"), // Electric Cyan
+        Color.parseColor("#818CF8"), // Soft Indigo
+        Color.parseColor("#A78BFA"), // Violet
+        Color.parseColor("#06B6D4"), // Deep Cyan
+        Color.parseColor("#22D3EE"),
+    )
+
+    private val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 1600L
+        repeatCount = ValueAnimator.INFINITE
+        interpolator = LinearInterpolator()
+        addUpdateListener {
+            phase = it.animatedFraction
+            if (state == PillUiState.LISTENING || state == PillUiState.PROCESSING) {
+                invalidate()
             }
-        } else {
-            elapsedSeconds = 0
         }
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "voiceInput")
-    val squareRotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "squareSpin",
-    )
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        anim.start()
+    }
 
-    Box(
-        modifier = Modifier
-            .animateContentSize(animationSpec = tween(durationMillis = 180))
-            .width(if (isExpanded) 224.dp else 56.dp)
-            .height(56.dp)
-            .shadow(
-                elevation = 14.dp,
-                shape = shape,
-                ambientColor = Color(0xFF0F172A).copy(alpha = 0.14f),
-                spotColor = Color(0xFF38BDF8).copy(alpha = 0.18f),
-            )
-            .clip(shape)
-            .background(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = topAlpha),
-                        Color(0xFFF8FBFF).copy(alpha = bottomAlpha),
-                    )
-                )
-            )
-            .border(width = 1.dp, color = Color.White.copy(alpha = rimAlpha), shape = shape)
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = { onTap() })
+    override fun onDetachedFromWindow() {
+        anim.cancel()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val d = resources.displayMetrics.density
+        val pad = 2.5f * d
+        rect.set(pad, pad, width - pad, height - pad)
+        val radius = rect.height() / 2f
+
+        // Obsidian frosted background
+        val alphaInt = (opacityFactor * 242).toInt().coerceIn(110, 245)
+        bgPaint.color = Color.argb(alphaInt, 10, 14, 22)
+        canvas.drawRoundRect(rect, radius, radius, bgPaint)
+
+        // Glowing border
+        borderPaint.strokeWidth = if (state == PillUiState.PROCESSING) 2.6f * d else 1.5f * d
+        when (state) {
+            PillUiState.PROCESSING -> {
+                val sg = SweepGradient(width / 2f, height / 2f, sweepColors, null)
+                shaderMatrix.setRotate(phase * 360f, width / 2f, height / 2f)
+                sg.setLocalMatrix(shaderMatrix)
+                borderPaint.shader = sg
             }
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragEnd = { onDragEnd() },
-                    onDragCancel = { onDragEnd() },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        onDrag(dragAmount.x, dragAmount.y)
-                    },
+            PillUiState.LISTENING -> {
+                borderPaint.shader = LinearGradient(
+                    0f, 0f, width.toFloat(), 0f,
+                    Color.parseColor("#22D3EE"),
+                    Color.parseColor("#818CF8"),
+                    Shader.TileMode.CLAMP,
                 )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        // Top specular sheen
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-                .height(18.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = sheenAlpha), Color.Transparent)
-                    )
+            }
+            PillUiState.SUCCESS -> {
+                borderPaint.shader = null
+                borderPaint.color = Color.parseColor("#34D399")
+            }
+            PillUiState.ERROR -> {
+                borderPaint.shader = null
+                borderPaint.color = Color.parseColor("#FB7185")
+            }
+            PillUiState.IDLE -> {
+                borderPaint.shader = null
+                borderPaint.color = Color.argb(150, 56, 189, 248)
+            }
+        }
+        canvas.drawRoundRect(rect, radius, radius, borderPaint)
+
+        val cy = height / 2f
+        val cx = width / 2f
+
+        when (state) {
+            PillUiState.IDLE -> {
+                // Minimal 5-bar Cyan→Indigo TinyFlow mark
+                val heights = floatArrayOf(8f, 14f, 20f, 14f, 8f)
+                val barW = 3.2f * d
+                val gap = 3.2f * d
+                val totalW = heights.size * barW + (heights.size - 1) * gap
+                var bx = cx - totalW / 2f
+                barPaint.shader = LinearGradient(
+                    bx, cy - 10f * d, bx + totalW, cy + 10f * d,
+                    Color.parseColor("#22D3EE"),
+                    Color.parseColor("#818CF8"),
+                    Shader.TileMode.CLAMP,
                 )
-        )
-
-        if (!isExpanded) {
-            val startingPulse by infiniteTransition.animateFloat(
-                initialValue = 1f,
-                targetValue = 0.52f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 650, easing = LinearEasing),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "startingPulse",
-            )
-            Icon(
-                imageVector = Icons.Rounded.Mic,
-                contentDescription = if (isStarting) "Opening microphone" else "Start TinyASR Voice Input",
-                tint = Color(0xFF0369A1),
-                modifier = Modifier
-                    .size(24.dp)
-                    .alpha(if (isStarting) startingPulse else 1f),
-            )
-        } else {
-            val formattedTime = "%02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (dockEdge == DockEdge.LEFT) {
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .rotate(squareRotation)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF0284C7))
-                    )
+                for (hDp in heights) {
+                    val h = hDp * d
+                    canvas.drawRoundRect(bx, cy - h / 2f, bx + barW, cy + h / 2f, barW, barW, barPaint)
+                    bx += barW + gap
                 }
+                barPaint.shader = null
+            }
 
-                if (phase == BubblePhase.PROCESSING) {
-                    Text(
-                        text = "TinyASR refining…",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xFF334155),
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        repeat(12) { idx ->
-                            val barHeight by infiniteTransition.animateFloat(
-                                initialValue = 3f,
-                                targetValue = 14f,
-                                animationSpec = infiniteRepeatable(
-                                    animation = tween(durationMillis = 480 + (idx % 4) * 110),
-                                    repeatMode = RepeatMode.Reverse,
-                                ),
-                                label = "bar_$idx",
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(2.dp)
-                                    .height(barHeight.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF0284C7))
-                            )
-                        }
-                    }
-                    Text(
-                        text = formattedTime,
-                        fontSize = 12.sp,
-                        color = Color(0xFF64748B),
-                    )
-                }
+            PillUiState.LISTENING -> {
+                // Left cancel (X)
+                iconPaint.color = Color.parseColor("#94A3B8")
+                iconPaint.strokeWidth = 2f * d
+                val lx = 24f * d
+                val s = 5.5f * d
+                canvas.drawLine(lx - s, cy - s, lx + s, cy + s, iconPaint)
+                canvas.drawLine(lx - s, cy + s, lx + s, cy - s, iconPaint)
 
-                if (dockEdge == DockEdge.RIGHT) {
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .rotate(squareRotation)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF0284C7))
-                    )
+                // Center live reactive waveform (9 bars)
+                val barCount = 9
+                val barW = 3.2f * d
+                val gap = 4.2f * d
+                val totalW = barCount * barW + (barCount - 1) * gap
+                var bx = cx - totalW / 2f
+                barPaint.shader = LinearGradient(
+                    bx, 0f, bx + totalW, 0f,
+                    Color.parseColor("#22D3EE"),
+                    Color.parseColor("#818CF8"),
+                    Shader.TileMode.CLAMP,
+                )
+                val baseAmp = amplitude.coerceAtLeast(0.18f)
+                for (i in 0 until barCount) {
+                    val wave = (0.45f + 0.55f * abs(sin((phase * 6.283f * 2f) + i * 0.65f))).toFloat()
+                    val h = ((6f + 22f * baseAmp * wave) * d).coerceAtMost(height - 14f * d)
+                    canvas.drawRoundRect(bx, cy - h / 2f, bx + barW, cy + h / 2f, barW, barW, barPaint)
+                    bx += barW + gap
                 }
+                barPaint.shader = null
+
+                // Right done circle + check/stop
+                val rx = width - 24f * d
+                barPaint.color = Color.parseColor("#22D3EE")
+                canvas.drawCircle(rx, cy, 11.5f * d, barPaint)
+                iconPaint.color = Color.parseColor("#0A0D12")
+                iconPaint.strokeWidth = 2.2f * d
+                canvas.drawLine(rx - 4.5f * d, cy + 0.2f * d, rx - 1.2f * d, cy + 3.6f * d, iconPaint)
+                canvas.drawLine(rx - 1.2f * d, cy + 3.6f * d, rx + 4.8f * d, cy - 3.6f * d, iconPaint)
+            }
+
+            PillUiState.PROCESSING -> {
+                textPaint.textSize = 13f * d
+                textPaint.color = Color.parseColor("#E0F2FE")
+                val dots = ".".repeat(((phase * 3).toInt() % 3) + 1)
+                canvas.drawText("Polishing$dots", cx, cy + 4.5f * d, textPaint)
+            }
+
+            PillUiState.SUCCESS -> {
+                iconPaint.color = Color.parseColor("#34D399")
+                iconPaint.strokeWidth = 2.8f * d
+                canvas.drawLine(cx - 8f * d, cy + 0.5f * d, cx - 2f * d, cy + 6.5f * d, iconPaint)
+                canvas.drawLine(cx - 2f * d, cy + 6.5f * d, cx + 9f * d, cy - 6f * d, iconPaint)
+            }
+
+            PillUiState.ERROR -> {
+                iconPaint.color = Color.parseColor("#FB7185")
+                iconPaint.strokeWidth = 2.6f * d
+                val s = 6.5f * d
+                canvas.drawLine(cx - s, cy - s, cx + s, cy + s, iconPaint)
+                canvas.drawLine(cx - s, cy + s, cx + s, cy - s, iconPaint)
             }
         }
     }

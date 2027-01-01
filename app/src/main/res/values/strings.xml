@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="accessibility_service_description">Detects when a text cursor or keyboard is active so the TinyFlow floating ball only appears when typing.</string>
+    <string name="app_name">TinyFlow</string>
+    <string name="accessibility_service_description">Detects active text fields so the TinyFlow floating pill appears when you type and inserts formatted TinyASR transcripts directly at your cursor.</string>
 </resources>

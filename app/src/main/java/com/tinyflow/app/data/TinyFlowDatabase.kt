@@ -22,6 +22,8 @@ data class DictationEntity(
     val refinedText: String,
     val styleName: String,
     val modelName: String,
+    val languageCode: String = "en",
+    val wordCount: Int = 0,
 )
 
 @Entity(tableName = "snippets")
@@ -77,7 +79,7 @@ interface LibraryDao {
 
 @Database(
     entities = [DictationEntity::class, SnippetEntity::class, VocabularyEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class TinyFlowDatabase : RoomDatabase() {
@@ -94,7 +96,10 @@ abstract class TinyFlowDatabase : RoomDatabase() {
                     context.applicationContext,
                     TinyFlowDatabase::class.java,
                     "tinyflow.db",
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { INSTANCE = it }
             }
     }
 }

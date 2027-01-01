@@ -14,71 +14,65 @@ private val Context.dataStore by preferencesDataStore(name = "tinyflow_prefs")
 enum class DockEdge { LEFT, RIGHT }
 
 data class TinyFlowPrefsState(
-    val bubbleTransparency: Int = 20, // 0..75, default 20%
+    val bubbleOpacity: Int = 92, // 40..100
     val dockEdge: DockEdge = DockEdge.RIGHT,
-    val activeSpeechModelId: String = "tinyasr-en-ru-uk",
-    val activeRefinementModelId: String = "local-rules-formatter",
-    val activeStyleId: String = "style-clean-notes",
+    val activeLanguageCode: String = "auto", // "auto" or ISO code like "en", "hi"
+    val lastConfidentLanguage: String = "en",
+    val activeStyleId: String = "style-clean",
     val autoPunctuation: Boolean = true,
     val smartFormatting: Boolean = true,
-    val tinyAsrAutoDownload: Boolean = true,
-    val tinyAsrVadEnabled: Boolean = true,
-    val tinyAsrLidEnabled: Boolean = true,
-    val tinyAsrParEnabled: Boolean = true,
+    val tinyParEnabled: Boolean = true,
     val tinyAsrThreads: Int = 4,
     val onlyShowOnTextCursor: Boolean = true,
+    val hapticsEnabled: Boolean = true,
 )
 
 class TinyFlowPreferences(private val context: Context) {
 
     private object Keys {
-        val BUBBLE_TRANSPARENCY = intPreferencesKey("bubble_transparency")
+        val BUBBLE_OPACITY = intPreferencesKey("bubble_opacity")
         val DOCK_EDGE = stringPreferencesKey("dock_edge")
-        val SPEECH_MODEL = stringPreferencesKey("speech_model")
-        val REFINEMENT_MODEL = stringPreferencesKey("refinement_model")
+        val ACTIVE_LANG = stringPreferencesKey("active_language")
+        val LAST_CONFIDENT_LANG = stringPreferencesKey("last_confident_language")
         val ACTIVE_STYLE = stringPreferencesKey("active_style")
         val AUTO_PUNCTUATION = booleanPreferencesKey("auto_punctuation")
         val SMART_FORMATTING = booleanPreferencesKey("smart_formatting")
-        val TINYASR_AUTO_DOWNLOAD = booleanPreferencesKey("tinyasr_auto_download")
-        val TINYASR_VAD = booleanPreferencesKey("tinyasr_vad")
-        val TINYASR_LID = booleanPreferencesKey("tinyasr_lid")
-        val TINYASR_PAR = booleanPreferencesKey("tinyasr_par")
+        val TINYPAR_ENABLED = booleanPreferencesKey("tinypar_enabled")
         val TINYASR_THREADS = intPreferencesKey("tinyasr_threads")
         val ONLY_SHOW_ON_TEXT_CURSOR = booleanPreferencesKey("only_show_on_text_cursor")
+        val HAPTICS = booleanPreferencesKey("haptics_enabled")
     }
 
     val prefsFlow: Flow<TinyFlowPrefsState> = context.dataStore.data.map { prefs ->
         TinyFlowPrefsState(
-            bubbleTransparency = (prefs[Keys.BUBBLE_TRANSPARENCY] ?: 20).coerceIn(0, 75),
+            bubbleOpacity = (prefs[Keys.BUBBLE_OPACITY] ?: 92).coerceIn(40, 100),
             dockEdge = if (prefs[Keys.DOCK_EDGE] == DockEdge.LEFT.name) DockEdge.LEFT else DockEdge.RIGHT,
-            activeSpeechModelId = prefs[Keys.SPEECH_MODEL] ?: "tinyasr-en-ru-uk",
-            activeRefinementModelId = prefs[Keys.REFINEMENT_MODEL] ?: "local-rules-formatter",
-            activeStyleId = prefs[Keys.ACTIVE_STYLE] ?: "style-clean-notes",
+            activeLanguageCode = prefs[Keys.ACTIVE_LANG] ?: "auto",
+            lastConfidentLanguage = prefs[Keys.LAST_CONFIDENT_LANG] ?: "en",
+            activeStyleId = prefs[Keys.ACTIVE_STYLE] ?: "style-clean",
             autoPunctuation = prefs[Keys.AUTO_PUNCTUATION] ?: true,
             smartFormatting = prefs[Keys.SMART_FORMATTING] ?: true,
-            tinyAsrAutoDownload = true, // always download newly detected spoken language packs when online
-            tinyAsrVadEnabled = prefs[Keys.TINYASR_VAD] ?: true,
-            tinyAsrLidEnabled = true, // tinylid auto-detect always enabled
-            tinyAsrParEnabled = prefs[Keys.TINYASR_PAR] ?: true,
-            tinyAsrThreads = prefs[Keys.TINYASR_THREADS] ?: 4,
+            tinyParEnabled = prefs[Keys.TINYPAR_ENABLED] ?: true,
+            tinyAsrThreads = (prefs[Keys.TINYASR_THREADS] ?: 4).coerceIn(1, 8),
             onlyShowOnTextCursor = prefs[Keys.ONLY_SHOW_ON_TEXT_CURSOR] ?: true,
+            hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
         )
     }
 
-    suspend fun setBubbleTransparency(percent: Int) {
-        context.dataStore.edit { it[Keys.BUBBLE_TRANSPARENCY] = percent.coerceIn(0, 75) }
+    suspend fun setBubbleOpacity(value: Int) {
+        context.dataStore.edit { it[Keys.BUBBLE_OPACITY] = value.coerceIn(40, 100) }
     }
 
     suspend fun setDockEdge(edge: DockEdge) {
         context.dataStore.edit { it[Keys.DOCK_EDGE] = edge.name }
     }
 
-    suspend fun setSpeechModel(modelId: String) {
-        context.dataStore.edit { it[Keys.SPEECH_MODEL] = modelId }
+    suspend fun setActiveLanguage(code: String) {
+        context.dataStore.edit { it[Keys.ACTIVE_LANG] = code }
     }
 
-    suspend fun setRefinementModel(modelId: String) {
-        context.dataStore.edit { it[Keys.REFINEMENT_MODEL] = modelId }
+    suspend fun setLastConfidentLanguage(code: String) {
+        context.dataStore.edit { it[Keys.LAST_CONFIDENT_LANG] = code }
     }
 
     suspend fun setActiveStyle(styleId: String) {
@@ -93,27 +87,19 @@ class TinyFlowPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.SMART_FORMATTING] = enabled }
     }
 
-    suspend fun setTinyAsrAutoDownload(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.TINYASR_AUTO_DOWNLOAD] = enabled }
-    }
-
-    suspend fun setTinyAsrVadEnabled(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.TINYASR_VAD] = enabled }
-    }
-
-    suspend fun setTinyAsrLidEnabled(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.TINYASR_LID] = enabled }
-    }
-
-    suspend fun setTinyAsrParEnabled(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.TINYASR_PAR] = enabled }
+    suspend fun setTinyParEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.TINYPAR_ENABLED] = enabled }
     }
 
     suspend fun setTinyAsrThreads(threads: Int) {
-        context.dataStore.edit { it[Keys.TINYASR_THREADS] = threads }
+        context.dataStore.edit { it[Keys.TINYASR_THREADS] = threads.coerceIn(1, 8) }
     }
 
     suspend fun setOnlyShowOnTextCursor(enabled: Boolean) {
         context.dataStore.edit { it[Keys.ONLY_SHOW_ON_TEXT_CURSOR] = enabled }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.HAPTICS] = enabled }
     }
 }
