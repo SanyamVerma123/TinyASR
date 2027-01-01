@@ -27,7 +27,7 @@ data class TinyFlowPrefsState(
     val dockSide: DockSide = DockSide.RIGHT,
     val barYFraction: Float = 0.58f,
     val onlyShowOnCursor: Boolean = true,
-    val fullContextPass: Boolean = true,
+    val fullContextPass: Boolean = false, // real-time session already decodes continuously; false = instant finish
 )
 
 class TinyFlowPreferences(private val context: Context) {
@@ -63,7 +63,7 @@ class TinyFlowPreferences(private val context: Context) {
             dockSide = side,
             barYFraction = (prefs[Keys.BAR_Y_FRACTION] ?: 0.58f).coerceIn(0.08f, 0.88f),
             onlyShowOnCursor = prefs[Keys.ONLY_SHOW_ON_CURSOR] ?: true,
-            fullContextPass = prefs[Keys.FULL_CONTEXT] ?: true,
+            fullContextPass = prefs[Keys.FULL_CONTEXT] ?: false,
         )
     }
 

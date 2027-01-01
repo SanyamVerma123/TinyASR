@@ -306,6 +306,7 @@ class FloatingBarService : LifecycleService() {
         }
 
         v.state = state
+        v.dockSide = latestPrefs.dockSide
         runCatching { windowManager.updateViewLayout(v, lp) }
     }
 
@@ -463,6 +464,8 @@ private class VoiceInputPillView(context: Context) : View(context) {
             invalidate()
         }
 
+    var dockSide: DockSide = DockSide.RIGHT
+
     var amplitude: Float = 0f
         set(value) {
             field = field * 0.5f + value * 0.5f
@@ -509,7 +512,8 @@ private class VoiceInputPillView(context: Context) : View(context) {
         interpolator = LinearInterpolator()
         addUpdateListener {
             phase = it.animatedFraction
-            if (state == VoicePillState.LISTENING || state == VoicePillState.PASTING) {
+            if (state == VoicePillState.LISTENING || state == VoicePillState.PASTING ||
+                state == VoicePillState.PASTED || state == VoicePillState.COPIED) {
                 invalidate()
             }
         }
@@ -611,28 +615,38 @@ private class VoiceInputPillView(context: Context) : View(context) {
             }
 
             VoicePillState.PASTING -> {
-                // High-speed directional fly-out pulse from the compact pill
-                val slide = ((phase * 3f) % 1f) * 8f * d
+                // "Refining" + rotating circular spinner arc
+                val spinnerCx = 24f * d
+                val spinAngle = (phase * 720f) % 360f
+                strokePaint.color = Color.parseColor("#38BDF8")
+                strokePaint.strokeWidth = 2.2f * d
+                sqRect.set(spinnerCx - 7f * d, cy - 7f * d, spinnerCx + 7f * d, cy + 7f * d)
+                canvas.drawArc(sqRect, spinAngle, 250f, false, strokePaint)
+
                 labelPaint.textSize = 12.5f * d
                 labelPaint.color = Color.parseColor("#E0F2FE")
-                canvas.drawText("Pasting", cx - 4f * d, cy + 4.5f * d, labelPaint)
-                strokePaint.color = Color.parseColor("#38BDF8")
-                strokePaint.strokeWidth = 2f * d
-                val ax = width - 22f * d + slide * 0.5f
-                canvas.drawLine(ax - 4f * d, cy - 3.5f * d, ax, cy, strokePaint)
-                canvas.drawLine(ax - 4f * d, cy + 3.5f * d, ax, cy, strokePaint)
+                canvas.drawText("Refining", cx + 10f * d, cy + 4.5f * d, labelPaint)
             }
 
-            VoicePillState.PASTED -> {
+            VoicePillState.PASTED, VoicePillState.COPIED -> {
+                // Fast particle fly-out trail from the pill toward the cursor + status
+                val travel = (phase * 2.4f).coerceAtMost(1f)
+                val dir = if (dockSide == DockSide.RIGHT) -1f else 1f
+                for (i in 0..2) {
+                    val offset = (10f + i * 11f + travel * 22f) * d * dir
+                    val alphaP = ((1f - travel) * (220 - i * 55)).toInt().coerceIn(0, 255)
+                    primaryPaint.color = Color.argb(alphaP, 56, 189, 248)
+                    val px = (if (dir < 0) 14f * d else width - 14f * d) + offset
+                    canvas.drawCircle(px, cy + (i - 1) * 3.5f * d, (3.2f - i * 0.6f) * d, primaryPaint)
+                }
                 labelPaint.textSize = 12.5f * d
                 labelPaint.color = Color.parseColor("#34D399")
-                canvas.drawText("Pasted ✓", cx, cy + 4.5f * d, labelPaint)
-            }
-
-            VoicePillState.COPIED -> {
-                labelPaint.textSize = 12.5f * d
-                labelPaint.color = Color.parseColor("#34D399")
-                canvas.drawText("Copied ✓", cx, cy + 4.5f * d, labelPaint)
+                canvas.drawText(
+                    if (state == VoicePillState.PASTED) "Pasted ✓" else "Copied ✓",
+                    cx,
+                    cy + 4.5f * d,
+                    labelPaint,
+                )
             }
 
             VoicePillState.ERROR -> {

@@ -480,18 +480,40 @@ object LocalDictationRefiner {
             Regex("\\bdidnt\\b", RegexOption.IGNORE_CASE) to "didn't",
             Regex("\\bwont\\b", RegexOption.IGNORE_CASE) to "won't",
             Regex("\\bcant\\b", RegexOption.IGNORE_CASE) to "can't",
+            Regex("\\bcouldnt\\b", RegexOption.IGNORE_CASE) to "couldn't",
+            Regex("\\bshouldnt\\b", RegexOption.IGNORE_CASE) to "shouldn't",
+            Regex("\\bwouldnt\\b", RegexOption.IGNORE_CASE) to "wouldn't",
             Regex("\\bisnt\\b", RegexOption.IGNORE_CASE) to "isn't",
             Regex("\\barent\\b", RegexOption.IGNORE_CASE) to "aren't",
             Regex("\\bwasnt\\b", RegexOption.IGNORE_CASE) to "wasn't",
             Regex("\\bwerent\\b", RegexOption.IGNORE_CASE) to "weren't",
+            Regex("\\bhavent\\b", RegexOption.IGNORE_CASE) to "haven't",
+            Regex("\\bhasnt\\b", RegexOption.IGNORE_CASE) to "hasn't",
+            Regex("\\bhadnt\\b", RegexOption.IGNORE_CASE) to "hadn't",
+            Regex("\\btheyre\\b", RegexOption.IGNORE_CASE) to "they're",
+            Regex("\\byoure\\b", RegexOption.IGNORE_CASE) to "you're",
+            Regex("\\bthats\\b", RegexOption.IGNORE_CASE) to "that's",
+            Regex("\\bwhats\\b", RegexOption.IGNORE_CASE) to "what's",
+            Regex("\\bheres\\b", RegexOption.IGNORE_CASE) to "here's",
+            Regex("\\btheres\\b", RegexOption.IGNORE_CASE) to "there's",
             Regex("\\bim\\b", RegexOption.IGNORE_CASE) to "I'm",
             Regex("\\bive\\b", RegexOption.IGNORE_CASE) to "I've",
+            Regex("\\balot\\b", RegexOption.IGNORE_CASE) to "a lot",
         )
         for ((rx, rep) in contractions) {
             text = rx.replace(text) { m -> if (rep.startsWith("I")) rep else preserveCase(m.value, rep) }
         }
 
         text = text
+            .replace(Regex("\\b(could|would|should|might|must)\\s+of\\b", RegexOption.IGNORE_CASE)) {
+                "${it.groupValues[1]} have"
+            }
+            .replace(Regex("\\b(suppose|use)\\s+to\\b", RegexOption.IGNORE_CASE)) {
+                "${it.groupValues[1]}d to"
+            }
+            .replace(Regex("\\bmore\\s+(better|faster|easier|harder|cheaper|closer|simpler)\\b", RegexOption.IGNORE_CASE)) {
+                it.groupValues[1]
+            }
             .replace(Regex("\\b(he|she|it)\\s+(?:are|am)\\b", RegexOption.IGNORE_CASE)) { "${it.groupValues[1]} is" }
             .replace(Regex("\\b(we|they|you)\\s+(?:is|am)\\b", RegexOption.IGNORE_CASE)) { "${it.groupValues[1]} are" }
             .replace(Regex("\\b(we|they|you)\\s+was\\b", RegexOption.IGNORE_CASE)) { "${it.groupValues[1]} were" }
