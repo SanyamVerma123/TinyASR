@@ -51,12 +51,11 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - name: Cache Cargo registry & tinyasr target
+      - name: Cache tinyasr Rust build
         uses: actions/cache@v4
         with:
-          path: |
-            /tmp/tinyasr/target
-          key: tinyasr-rust-${{ runner.os }}-arm64-v1
+          path: /tmp/tinyasr-target
+          key: tinyasr-rust-${{ runner.os }}-arm64-v2
 
       - name: Build Telegram tinyasr (static C API library for arm64-v8a)
         run: |
@@ -66,15 +65,15 @@ jobs:
           export AR_aarch64_linux_android="${TOOLCHAIN}/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${TOOLCHAIN}/aarch64-linux-android26-clang"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="${TOOLCHAIN}/llvm-ar"
+          export CARGO_TARGET_DIR="/tmp/tinyasr-target"
 
-          if [ ! -d /tmp/tinyasr ]; then
-            git clone --depth=1 https://github.com/dkaraush/tinyasr.git /tmp/tinyasr
-          fi
-          cd /tmp/tinyasr
+          rm -rf /tmp/tinyasr-src
+          git clone --depth=1 https://github.com/dkaraush/tinyasr.git /tmp/tinyasr-src
+          cd /tmp/tinyasr-src
           cargo build --release --features c-api --target aarch64-linux-android
 
           mkdir -p "${GITHUB_WORKSPACE}/app/src/main/jniLibs/arm64-v8a"
-          cp target/aarch64-linux-android/release/libtinyasr.a \
+          cp /tmp/tinyasr-target/aarch64-linux-android/release/libtinyasr.a \
              "${GITHUB_WORKSPACE}/app/src/main/jniLibs/arm64-v8a/libtinyasr.a"
           cp include/tinyasr.h "${GITHUB_WORKSPACE}/app/src/main/cpp/include/tinyasr.h"
           cp include/tinylid.h "${GITHUB_WORKSPACE}/app/src/main/cpp/include/tinylid.h"
