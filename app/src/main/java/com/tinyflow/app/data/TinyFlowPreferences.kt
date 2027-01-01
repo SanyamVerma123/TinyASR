@@ -3,6 +3,7 @@ package com.tinyflow.app.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -11,10 +12,10 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "tinyflow_prefs")
 
-enum class BarDockPosition { BOTTOM, LEFT, RIGHT }
+enum class DockSide { LEFT, RIGHT }
 
 data class TinyFlowPrefsState(
-    val activeLanguageCode: String = "en", // explicit default prevents en->ru/uk mis-detection
+    val activeLanguageCode: String = "en",
     val lastConfidentLanguage: String = "en",
     val activeStyleId: String = "style-clean",
     val autoPunctuation: Boolean = true,
@@ -22,9 +23,11 @@ data class TinyFlowPrefsState(
     val tinyParEnabled: Boolean = true,
     val tinyAsrThreads: Int = 4,
     val hapticsEnabled: Boolean = true,
-    val barOpacity: Int = 94, // 45..100
-    val barDock: BarDockPosition = BarDockPosition.BOTTOM,
-    val fullContextPass: Boolean = true, // runs tinyasr_file beam=4 second pass on finish
+    val barOpacity: Int = 95,
+    val dockSide: DockSide = DockSide.RIGHT,
+    val barYFraction: Float = 0.58f,
+    val onlyShowOnCursor: Boolean = true,
+    val fullContextPass: Boolean = true,
 )
 
 class TinyFlowPreferences(private val context: Context) {
@@ -39,16 +42,14 @@ class TinyFlowPreferences(private val context: Context) {
         val TINYASR_THREADS = intPreferencesKey("tinyasr_threads")
         val HAPTICS = booleanPreferencesKey("haptics_enabled")
         val BAR_OPACITY = intPreferencesKey("bar_opacity")
-        val BAR_DOCK = stringPreferencesKey("bar_dock")
+        val DOCK_SIDE = stringPreferencesKey("dock_side")
+        val BAR_Y_FRACTION = floatPreferencesKey("bar_y_fraction")
+        val ONLY_SHOW_ON_CURSOR = booleanPreferencesKey("only_show_on_cursor")
         val FULL_CONTEXT = booleanPreferencesKey("full_context_pass")
     }
 
     val prefsFlow: Flow<TinyFlowPrefsState> = context.dataStore.data.map { prefs ->
-        val dockStr = prefs[Keys.BAR_DOCK]
-        val dock = runCatching {
-            if (dockStr != null) BarDockPosition.valueOf(dockStr) else BarDockPosition.BOTTOM
-        }.getOrDefault(BarDockPosition.BOTTOM)
-
+        val side = if (prefs[Keys.DOCK_SIDE] == DockSide.LEFT.name) DockSide.LEFT else DockSide.RIGHT
         TinyFlowPrefsState(
             activeLanguageCode = prefs[Keys.ACTIVE_LANG] ?: "en",
             lastConfidentLanguage = prefs[Keys.LAST_CONFIDENT_LANG] ?: "en",
@@ -58,8 +59,10 @@ class TinyFlowPreferences(private val context: Context) {
             tinyParEnabled = prefs[Keys.TINYPAR_ENABLED] ?: true,
             tinyAsrThreads = (prefs[Keys.TINYASR_THREADS] ?: 4).coerceIn(1, 8),
             hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
-            barOpacity = (prefs[Keys.BAR_OPACITY] ?: 94).coerceIn(45, 100),
-            barDock = dock,
+            barOpacity = (prefs[Keys.BAR_OPACITY] ?: 95).coerceIn(45, 100),
+            dockSide = side,
+            barYFraction = (prefs[Keys.BAR_Y_FRACTION] ?: 0.58f).coerceIn(0.08f, 0.88f),
+            onlyShowOnCursor = prefs[Keys.ONLY_SHOW_ON_CURSOR] ?: true,
             fullContextPass = prefs[Keys.FULL_CONTEXT] ?: true,
         )
     }
@@ -100,8 +103,15 @@ class TinyFlowPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.BAR_OPACITY] = value.coerceIn(45, 100) }
     }
 
-    suspend fun setBarDock(dock: BarDockPosition) {
-        context.dataStore.edit { it[Keys.BAR_DOCK] = dock.name }
+    suspend fun setDockPosition(side: DockSide, yFraction: Float) {
+        context.dataStore.edit {
+            it[Keys.DOCK_SIDE] = side.name
+            it[Keys.BAR_Y_FRACTION] = yFraction.coerceIn(0.08f, 0.88f)
+        }
+    }
+
+    suspend fun setOnlyShowOnCursor(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ONLY_SHOW_ON_CURSOR] = enabled }
     }
 
     suspend fun setFullContextPass(enabled: Boolean) {

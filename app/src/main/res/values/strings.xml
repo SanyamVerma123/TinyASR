@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TinyFlow</string>
+    <string name="accessibility_service_description">Detects when your text cursor is active, moves the TinyFlow button above the keyboard, and pastes your voice note right where you are typing.</string>
 </resources>

@@ -10,7 +10,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -25,7 +24,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,6 +48,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Book
@@ -58,16 +57,13 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -96,13 +92,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -111,12 +106,11 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.tinyflow.app.accessibility.TinyFlowAccessibilityService
 import com.tinyflow.app.asr.ModelDownloadProgress
 import com.tinyflow.app.asr.TinyAsrEngine
 import com.tinyflow.app.asr.TinyAsrLanguageRow
 import com.tinyflow.app.asr.TinyAsrModelManager
-import com.tinyflow.app.asr.TinyAsrNative
-import com.tinyflow.app.data.BarDockPosition
 import com.tinyflow.app.data.DictationEntity
 import com.tinyflow.app.data.SnippetEntity
 import com.tinyflow.app.data.TinyFlowDatabase
@@ -126,6 +120,8 @@ import com.tinyflow.app.data.VocabularyEntity
 import com.tinyflow.app.overlay.FloatingBarService
 import com.tinyflow.app.ui.theme.ObsidianColors
 import com.tinyflow.app.ui.theme.TinyFlowTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -135,16 +131,16 @@ import kotlin.math.sin
 
 private enum class AppTab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),
-    MODELS("Models", Icons.Rounded.Language),
-    LIBRARY("Library", Icons.Rounded.Book),
+    LANGUAGES("Languages", Icons.Rounded.Language),
+    WORDS("Words", Icons.Rounded.Book),
     SETTINGS("Settings", Icons.Rounded.Settings),
 }
 
 private val STYLE_OPTIONS = listOf(
     "style-clean" to "Clean",
     "style-email" to "Email",
-    "style-bullet" to "Bullet",
-    "style-raw" to "Raw",
+    "style-bullet" to "Bullets",
+    "style-raw" to "Exact",
 )
 
 class MainActivity : ComponentActivity() {
@@ -177,19 +173,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun isTinyFlowImeEnabled(context: Context): Boolean {
-    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-    return imm.enabledInputMethodList.any { it.packageName == context.packageName }
-}
-
-private fun isTinyFlowImeSelected(context: Context): Boolean {
-    val defaultIme = Settings.Secure.getString(
-        context.contentResolver,
-        Settings.Secure.DEFAULT_INPUT_METHOD,
-    ).orEmpty()
-    return defaultIme.startsWith("${context.packageName}/")
-}
-
 @Composable
 private fun TinyFlowApp(
     modelManager: TinyAsrModelManager,
@@ -209,8 +192,7 @@ private fun TinyFlowApp(
         )
     }
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
-    var imeEnabled by remember { mutableStateOf(isTinyFlowImeEnabled(context)) }
-    var imeSelected by remember { mutableStateOf(isTinyFlowImeSelected(context)) }
+    var hasAccessibility by remember { mutableStateOf(TinyFlowAccessibilityService.isServiceEnabled()) }
 
     val prefsState by prefs.prefsFlow.collectAsState(initial = TinyFlowPrefsState())
     val dictations by db.dictationDao().observeAll().collectAsState(initial = emptyList())
@@ -222,7 +204,6 @@ private fun TinyFlowApp(
     val isRecording by asrEngine.isRecording.collectAsState()
     val liveAmp by asrEngine.liveAmplitude.collectAsState()
     val livePartial by asrEngine.livePartial.collectAsState()
-    val engineStatus by asrEngine.engineStatus.collectAsState()
     val activeLang by asrEngine.activeLanguage.collectAsState()
 
     val languageRows = remember(catalogRefresh) { modelManager.getLanguageRows() }
@@ -240,8 +221,7 @@ private fun TinyFlowApp(
                     context, Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
                 hasOverlayPermission = Settings.canDrawOverlays(context)
-                imeEnabled = isTinyFlowImeEnabled(context)
-                imeSelected = isTinyFlowImeSelected(context)
+                hasAccessibility = TinyFlowAccessibilityService.isServiceEnabled()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -272,16 +252,11 @@ private fun TinyFlowApp(
         )
     }
 
-    fun openImeSettings() {
-        context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+    fun openAccessibilitySettings() {
+        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
 
-    fun showImePicker() {
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        imm.showInputMethodPicker()
-    }
-
-    fun toggleFloatingBar(enable: Boolean) {
+    fun toggleFloatingButton(enable: Boolean) {
         if (enable) {
             if (!hasMicPermission) {
                 requestMicAndNotif()
@@ -302,7 +277,7 @@ private fun TinyFlowApp(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF0C1220), ObsidianColors.Background, Color(0xFF080A0F))
+                    listOf(Color(0xFF0E1422), ObsidianColors.Background, Color(0xFF090C12))
                 )
             )
     ) {
@@ -311,52 +286,50 @@ private fun TinyFlowApp(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Top bar
+            // Friendly Top Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Brush.linearGradient(listOf(ObsidianColors.Cyan, ObsidianColors.Indigo))),
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(Color(0xFF38BDF8), ObsidianColors.Indigo))),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.GraphicEq, null, tint = Color(0xFF061018), modifier = Modifier.size(22.dp))
+                        Icon(Icons.Rounded.Mic, null, tint = Color(0xFF061018), modifier = Modifier.size(21.dp))
                     }
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
                             text = "TinyFlow",
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 19.sp, fontWeight = FontWeight.Bold),
                         )
                         Text(
-                            text = if (TinyAsrNative.isAvailable)
-                                "TinyASR v${modelManager.libVersion} · HF 2-pass"
-                            else "Telegram TinyASR · Ready",
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                            color = ObsidianColors.Cyan,
+                            text = if (downloadedCount > 0) "Offline voice typing ready" else "Download a language to start",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ObsidianColors.TextSecondary,
                         )
                     }
                 }
 
-                // Floating Bar toggle chip
+                // Voice Button status toggle
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (barRunning) Color(0xFF0D2834) else ObsidianColors.SurfaceElevated)
+                        .background(if (barRunning) Color(0xFF0E293A) else ObsidianColors.SurfaceElevated)
                         .border(
                             1.dp,
-                            if (barRunning) ObsidianColors.Cyan.copy(alpha = 0.6f) else ObsidianColors.Border,
+                            if (barRunning) Color(0xFF38BDF8).copy(alpha = 0.65f) else ObsidianColors.Border,
                             CircleShape,
                         )
-                        .clickable { toggleFloatingBar(!barRunning) }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                        .clickable { toggleFloatingButton(!barRunning) }
+                        .padding(horizontal = 13.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
@@ -365,12 +338,12 @@ private fun TinyFlowApp(
                             .clip(CircleShape)
                             .background(if (barRunning) ObsidianColors.Emerald else ObsidianColors.TextMuted)
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(7.dp))
                     Text(
-                        text = if (barRunning) "Bar On" else "Bar Off",
+                        text = if (barRunning) "Voice Button On" else "Enable Button",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (barRunning) ObsidianColors.Cyan else ObsidianColors.TextSecondary,
+                        color = if (barRunning) Color(0xFF38BDF8) else ObsidianColors.TextSecondary,
                     )
                 }
             }
@@ -391,26 +364,25 @@ private fun TinyFlowApp(
                         dictations = dictations,
                         hasMicPermission = hasMicPermission,
                         hasOverlayPermission = hasOverlayPermission,
-                        imeEnabled = imeEnabled,
+                        hasAccessibility = hasAccessibility,
                         hasSpeechPack = downloadedCount > 0 && modelManager.hasRequiredHelpers(),
                         isRecording = isRecording,
                         liveAmp = liveAmp,
                         livePartial = livePartial,
-                        engineStatus = engineStatus,
                         activeLang = activeLang,
                         prefsState = prefsState,
                         onRequestMic = { requestMicAndNotif() },
                         onOpenOverlay = { openOverlaySettings() },
-                        onEnableKeyboard = { openImeSettings() },
-                        onGoToModels = { selectedTab = AppTab.MODELS },
+                        onOpenAccessibility = { openAccessibilitySettings() },
+                        onGoToLanguages = { selectedTab = AppTab.LANGUAGES },
                         onToggleRecord = {
                             if (!hasMicPermission) {
                                 requestMicAndNotif()
                                 return@HomeScreen
                             }
                             if (downloadedCount == 0 || !modelManager.hasRequiredHelpers()) {
-                                selectedTab = AppTab.MODELS
-                                Toast.makeText(context, "Download a TinyASR pack first", Toast.LENGTH_SHORT).show()
+                                selectedTab = AppTab.LANGUAGES
+                                Toast.makeText(context, "Please download a language first", Toast.LENGTH_SHORT).show()
                                 return@HomeScreen
                             }
                             scope.launch {
@@ -433,9 +405,7 @@ private fun TinyFlowApp(
                                                 durationSec = result.durationSec,
                                                 rawText = result.rawText,
                                                 refinedText = result.refinedText,
-                                                styleName = prefsState.activeStyleId
-                                                    .removePrefix("style-")
-                                                    .replaceFirstChar { it.uppercaseChar() },
+                                                styleName = STYLE_OPTIONS.firstOrNull { it.first == prefsState.activeStyleId }?.second ?: "Clean",
                                                 modelName = result.engineLabel,
                                                 languageCode = result.detectedLanguage,
                                                 wordCount = result.wordCount,
@@ -458,20 +428,14 @@ private fun TinyFlowApp(
                         onDelete = { entry -> scope.launch { db.dictationDao().delete(entry) } },
                     )
 
-                    AppTab.MODELS -> ModelsScreen(
+                    AppTab.LANGUAGES -> LanguagesScreen(
                         rows = languageRows,
                         downloadedMb = downloadedMb,
                         activeLanguageCode = prefsState.activeLanguageCode,
-                        helpersReady = modelManager.hasRequiredHelpers(),
                         onRefreshCatalog = {
                             scope.launch {
                                 val ok = modelManager.refreshCatalog(force = true)
-                                Toast.makeText(
-                                    context,
-                                    if (ok) "Synced with Hugging Face TelegramMessenger/TinyASR"
-                                    else "Using cached catalog",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
+                                Toast.makeText(context, if (ok) "Languages updated" else "Using saved list", Toast.LENGTH_SHORT).show()
                             }
                         },
                         onSelectLanguage = { code -> scope.launch { prefs.setActiveLanguage(code) } },
@@ -479,14 +443,14 @@ private fun TinyFlowApp(
                             scope.launch {
                                 if (modelManager.downloadLanguagePack(code)) {
                                     prefs.setActiveLanguage(code)
-                                    Toast.makeText(context, "${code.uppercase()} downloaded & active", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "${code.uppercase()} ready offline", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         },
                         onDeletePack = { modelManager.deletePack(it) },
                     )
 
-                    AppTab.LIBRARY -> LibraryScreen(
+                    AppTab.WORDS -> WordsScreen(
                         dictionary = vocabulary,
                         snippets = snippets,
                         onAddTerm = { term, misspelling ->
@@ -511,17 +475,14 @@ private fun TinyFlowApp(
                         prefsState = prefsState,
                         hasMic = hasMicPermission,
                         hasOverlay = hasOverlayPermission,
-                        imeEnabled = imeEnabled,
-                        imeSelected = imeSelected,
+                        hasAccessibility = hasAccessibility,
                         onSetStyle = { scope.launch { prefs.setActiveStyle(it) } },
                         onSetAutoPunctuation = { scope.launch { prefs.setAutoPunctuation(it) } },
                         onSetSmartFormatting = { scope.launch { prefs.setSmartFormatting(it) } },
                         onSetTinyPar = { scope.launch { prefs.setTinyParEnabled(it) } },
-                        onSetFullContext = { scope.launch { prefs.setFullContextPass(it) } },
                         onSetBarOpacity = { scope.launch { prefs.setBarOpacity(it) } },
-                        onSetBarDock = { scope.launch { prefs.setBarDock(it) } },
+                        onSetOnlyOnCursor = { scope.launch { prefs.setOnlyShowOnCursor(it) } },
                         onSetHaptics = { scope.launch { prefs.setHapticsEnabled(it) } },
-                        onSetThreads = { scope.launch { prefs.setTinyAsrThreads(it) } },
                         onClearHistory = {
                             scope.launch {
                                 db.dictationDao().clearAll()
@@ -530,25 +491,24 @@ private fun TinyFlowApp(
                         },
                         onRequestMic = { requestMicAndNotif() },
                         onOpenOverlay = { openOverlaySettings() },
-                        onEnableKeyboard = { openImeSettings() },
-                        onSwitchKeyboard = { showImePicker() },
+                        onOpenAccessibility = { openAccessibilitySettings() },
                     )
                 }
             }
 
-            // Floating Glassmorphic Bottom Pill Nav
+            // Soft Rounded Bottom Navigation
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(CircleShape)
                         .background(ObsidianColors.SurfaceElevated.copy(alpha = 0.96f))
-                        .border(1.dp, ObsidianColors.BorderGlow, CircleShape)
+                        .border(1.dp, ObsidianColors.Border, CircleShape)
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -556,11 +516,11 @@ private fun TinyFlowApp(
                     AppTab.entries.forEach { tab ->
                         val active = tab == selectedTab
                         val bgColor by animateColorAsState(
-                            if (active) ObsidianColors.Cyan.copy(alpha = 0.16f) else Color.Transparent,
+                            if (active) Color(0xFF38BDF8).copy(alpha = 0.16f) else Color.Transparent,
                             label = "navBg",
                         )
                         val tint by animateColorAsState(
-                            if (active) ObsidianColors.Cyan else ObsidianColors.TextMuted,
+                            if (active) Color(0xFF38BDF8) else ObsidianColors.TextMuted,
                             label = "navTint",
                         )
                         Row(
@@ -568,13 +528,13 @@ private fun TinyFlowApp(
                                 .clip(CircleShape)
                                 .background(bgColor)
                                 .clickable { selectedTab = tab }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(tab.icon, tab.label, tint = tint, modifier = Modifier.size(19.dp))
                             if (active) {
                                 Spacer(Modifier.width(6.dp))
-                                Text(tab.label, color = ObsidianColors.Cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text(tab.label, color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -591,18 +551,17 @@ private fun HomeScreen(
     dictations: List<DictationEntity>,
     hasMicPermission: Boolean,
     hasOverlayPermission: Boolean,
-    imeEnabled: Boolean,
+    hasAccessibility: Boolean,
     hasSpeechPack: Boolean,
     isRecording: Boolean,
     liveAmp: Float,
     livePartial: String,
-    engineStatus: String,
     activeLang: String,
     prefsState: TinyFlowPrefsState,
     onRequestMic: () -> Unit,
     onOpenOverlay: () -> Unit,
-    onEnableKeyboard: () -> Unit,
-    onGoToModels: () -> Unit,
+    onOpenAccessibility: () -> Unit,
+    onGoToLanguages: () -> Unit,
     onToggleRecord: () -> Unit,
     onCopy: (String) -> Unit,
     onDelete: (DictationEntity) -> Unit,
@@ -623,43 +582,48 @@ private fun HomeScreen(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        if (!hasMicPermission || !hasOverlayPermission || !imeEnabled || !hasSpeechPack) {
+        if (!hasMicPermission || !hasOverlayPermission || !hasAccessibility || !hasSpeechPack) {
             item {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(22.dp))
                         .background(ObsidianColors.Surface)
-                        .border(1.dp, ObsidianColors.BorderGlow, RoundedCornerShape(20.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .border(1.dp, ObsidianColors.BorderGlow, RoundedCornerShape(22.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Quick Setup", style = MaterialTheme.typography.titleMedium, color = ObsidianColors.Cyan)
+                    Text("Finish Quick Setup", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Turn on Smart Cursor Paste so the mic only appears while typing and pastes right at your cursor.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (!hasSpeechPack) SetupChip("Download Model", Icons.Rounded.Download, onGoToModels)
-                        if (!hasMicPermission) SetupChip("Allow Mic", Icons.Rounded.Mic, onRequestMic)
-                        if (!hasOverlayPermission) SetupChip("Floating Bar", Icons.Rounded.Layers, onOpenOverlay)
-                        if (!imeEnabled) SetupChip("Voice KB (Optional)", Icons.Rounded.Keyboard, onEnableKeyboard)
+                        if (!hasSpeechPack) SetupChip("Get Language", Icons.Rounded.Download, onGoToLanguages)
+                        if (!hasMicPermission) SetupChip("Microphone", Icons.Rounded.Mic, onRequestMic)
+                        if (!hasOverlayPermission) SetupChip("Floating Button", Icons.Rounded.Layers, onOpenOverlay)
+                        if (!hasAccessibility) SetupChip("Smart Cursor Paste", Icons.Rounded.AccessibilityNew, onOpenAccessibility)
                     }
                 }
             }
         }
 
+        // User-friendly Hero Card with @molecule-lab-rushil/voice-input Pill
         item {
-            DictationHeroCard(
+            VoiceHeroCard(
                 isRecording = isRecording,
                 amplitude = liveAmp,
                 livePartial = livePartial,
-                status = engineStatus,
-                activeLang = if (prefsState.activeLanguageCode == "auto") "AUTO · ${activeLang.uppercase()}"
-                else prefsState.activeLanguageCode.uppercase(),
-                styleName = prefsState.activeStyleId.removePrefix("style-").replaceFirstChar { it.uppercaseChar() },
+                langLabel = if (prefsState.activeLanguageCode == "auto") "Auto · ${activeLang.uppercase()}"
+                else Locale.forLanguageTag(prefsState.activeLanguageCode).getDisplayLanguage(Locale.getDefault())
+                    .replaceFirstChar { it.uppercaseChar() },
+                styleLabel = STYLE_OPTIONS.firstOrNull { it.first == prefsState.activeStyleId }?.second ?: "Clean",
                 onToggleRecord = onToggleRecord,
             )
         }
@@ -669,9 +633,8 @@ private fun HomeScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                StatPill("Words", totalWords.toString(), ObsidianColors.Cyan, Modifier.weight(1f))
-                StatPill("Sessions", dictations.size.toString(), ObsidianColors.Indigo, Modifier.weight(1f))
-                StatPill("Pass", if (prefsState.fullContextPass) "2-Pass" else "Live", ObsidianColors.Violet, Modifier.weight(1f))
+                StatPill("Words Typed", totalWords.toString(), Color(0xFF38BDF8), Modifier.weight(1f))
+                StatPill("Notes", dictations.size.toString(), ObsidianColors.Indigo, Modifier.weight(1f))
             }
         }
 
@@ -681,19 +644,19 @@ private fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Recent Transcripts", style = MaterialTheme.typography.titleMedium)
-                Text("${filtered.size}", style = MaterialTheme.typography.bodySmall)
+                Text("Recent Notes", style = MaterialTheme.typography.titleMedium)
+                Text("${filtered.size} saved", style = MaterialTheme.typography.bodySmall)
             }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Search history…", color = ObsidianColors.TextMuted) },
+                placeholder = { Text("Search your notes…", color = ObsidianColors.TextMuted) },
                 leadingIcon = { Icon(Icons.Rounded.Search, null, tint = ObsidianColors.TextMuted, modifier = Modifier.size(18.dp)) },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = ObsidianColors.Cyan,
+                    focusedBorderColor = Color(0xFF38BDF8),
                     unfocusedBorderColor = ObsidianColors.Border,
                     focusedContainerColor = ObsidianColors.Surface,
                     unfocusedContainerColor = ObsidianColors.Surface,
@@ -709,17 +672,17 @@ private fun HomeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(22.dp))
                         .background(ObsidianColors.Surface)
-                        .border(1.dp, ObsidianColors.Border, RoundedCornerShape(20.dp))
+                        .border(1.dp, ObsidianColors.Border, RoundedCornerShape(22.dp))
                         .padding(28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(Icons.Rounded.AutoAwesome, null, tint = ObsidianColors.Indigo, modifier = Modifier.size(28.dp))
                     Spacer(Modifier.height(8.dp))
-                    Text("No transcripts yet", style = MaterialTheme.typography.titleMedium)
+                    Text("Your voice notes appear here", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
-                    Text("Tap Bar On for the Wispr-style floating bar or dictate right above.", style = MaterialTheme.typography.bodySmall)
+                    Text("Tap the mic button above or type in any app with Voice Button On.", style = MaterialTheme.typography.bodySmall)
                 }
             }
         } else {
@@ -732,37 +695,49 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun DictationHeroCard(
+private fun VoiceHeroCard(
     isRecording: Boolean,
     amplitude: Float,
     livePartial: String,
-    status: String,
-    activeLang: String,
-    styleName: String,
+    langLabel: String,
+    styleLabel: String,
     onToggleRecord: () -> Unit,
 ) {
-    val inf = rememberInfiniteTransition(label = "wave")
-    val phase by inf.animateFloat(
+    var elapsedSec by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isRecording) {
+        if (isRecording) {
+            elapsedSec = 0
+            while (isActive) {
+                delay(1000L)
+                elapsedSec++
+            }
+        } else {
+            elapsedSec = 0
+        }
+    }
+
+    val inf = rememberInfiniteTransition(label = "voiceInput")
+    val spin by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing), RepeatMode.Restart),
+        label = "spin",
+    )
+    val wavePhase by inf.animateFloat(
         initialValue = 0f,
         targetValue = 6.283f,
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
-        label = "phase",
+        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
+        label = "wave",
     )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF101B2D), Color(0xFF121826), Color(0xFF17162E))))
-            .border(
-                width = if (isRecording) 1.5.dp else 1.dp,
-                brush = Brush.linearGradient(
-                    if (isRecording) listOf(ObsidianColors.Cyan, ObsidianColors.Indigo, ObsidianColors.Violet)
-                    else listOf(ObsidianColors.BorderGlow, ObsidianColors.Border)
-                ),
-                shape = RoundedCornerShape(24.dp),
-            )
-            .padding(18.dp),
+            .background(ObsidianColors.Surface)
+            .border(1.dp, ObsidianColors.BorderGlow, RoundedCornerShape(24.dp))
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -770,61 +745,95 @@ private fun DictationHeroCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BadgeChip(activeLang, ObsidianColors.Cyan)
-                BadgeChip(styleName, ObsidianColors.Indigo)
+                BadgeChip(langLabel, Color(0xFF38BDF8))
+                BadgeChip(styleLabel, ObsidianColors.Indigo)
             }
             Text(
-                text = if (isRecording) "Listening…" else status,
+                text = if (isRecording) "Tap pill to finish" else "Ready to speak",
                 style = MaterialTheme.typography.bodySmall,
-                color = if (isRecording) ObsidianColors.Cyan else ObsidianColors.TextMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                color = if (isRecording) Color(0xFF38BDF8) else ObsidianColors.TextSecondary,
             )
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(18.dp))
 
-        Canvas(
+        // Exact @molecule-lab-rushil/voice-input Pill UI
+        Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(34.dp)
+                .clip(CircleShape)
+                .background(ObsidianColors.SurfaceElevated)
+                .border(
+                    1.2.dp,
+                    if (isRecording) Color(0xFF38BDF8) else ObsidianColors.BorderGlow,
+                    CircleShape,
+                )
+                .clickable(onClick = onToggleRecord)
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
         ) {
-            val count = 28
-            val gap = 6.dp.toPx()
-            val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(3f)
-            val baseAmp = if (isRecording) amplitude.coerceAtLeast(0.18f) else 0.08f
-            val brush = Brush.horizontalGradient(listOf(ObsidianColors.Cyan, ObsidianColors.Indigo, ObsidianColors.Violet))
-            for (i in 0 until count) {
-                val env = sin((i.toFloat() / (count - 1)) * 3.14159f)
-                val motion = 0.45f + 0.55f * abs(sin(phase * 1.4f + i * 0.42f))
-                val h = (4.dp.toPx() + size.height * 0.85f * baseAmp * env * motion)
-                val x = i * (barW + gap)
-                val y = (size.height - h) / 2f
-                drawRoundRect(brush, Offset(x, y), Size(barW, h), CornerRadius(barW / 2f, barW / 2f))
+            Box(
+                modifier = Modifier.size(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isRecording) {
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .rotate(spin)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color(0xFF38BDF8))
+                    )
+                } else {
+                    Icon(Icons.Rounded.Mic, "Speak", tint = ObsidianColors.TextPrimary, modifier = Modifier.size(22.dp))
+                }
+            }
+
+            AnimatedVisibility(visible = isRecording) {
+                Row(
+                    modifier = Modifier.padding(start = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // 12-bar frequency animation
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val baseAmp = amplitude.coerceAtLeast(0.24f)
+                        for (i in 0 until 12) {
+                            val w = (0.35f + 0.65f * abs(sin(wavePhase + i * 0.55f)))
+                            val hDp = (3f + 15f * baseAmp * w).dp
+                            Box(
+                                modifier = Modifier
+                                    .width(2.2.dp)
+                                    .height(hDp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF38BDF8))
+                            )
+                        }
+                    }
+
+                    // MM:SS timer
+                    Text(
+                        text = String.format("%02d:%02d", elapsedSec / 60, elapsedSec % 60),
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = ObsidianColors.TextSecondary,
+                    )
+                }
             }
         }
 
         if (livePartial.isNotBlank()) {
-            Spacer(Modifier.height(10.dp))
-            Text(livePartial, style = MaterialTheme.typography.bodyMedium, color = ObsidianColors.TextPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        Button(
-            onClick = onToggleRecord,
-            shape = CircleShape,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (isRecording) ObsidianColors.Rose else ObsidianColors.Cyan,
-                contentColor = Color(0xFF061018),
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp),
-        ) {
-            Icon(if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic, null, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(if (isRecording) "Stop & Run 2-Pass" else "Tap to Dictate", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = livePartial,
+                style = MaterialTheme.typography.bodyMedium,
+                color = ObsidianColors.TextPrimary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -835,20 +844,16 @@ private fun TranscriptCard(
     onCopy: (String) -> Unit,
     onDelete: () -> Unit,
 ) {
-    var showRaw by remember { mutableStateOf(false) }
     val dateText = remember(entry.createdAtMillis) {
         SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()).format(Date(entry.createdAtMillis))
     }
-    val hasDiff = entry.rawText.isNotBlank() && entry.rawText != entry.refinedText
-    val shownText = if (showRaw && entry.rawText.isNotBlank()) entry.rawText else entry.refinedText
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(ObsidianColors.Surface)
-            .border(1.dp, ObsidianColors.Border, RoundedCornerShape(18.dp))
-            .padding(14.dp),
+            .border(1.dp, ObsidianColors.Border, RoundedCornerShape(20.dp))
+            .padding(16.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -856,30 +861,11 @@ private fun TranscriptCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                BadgeChip(entry.languageCode.uppercase(), ObsidianColors.Cyan)
-                if (hasDiff) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background((if (showRaw) ObsidianColors.Amber else ObsidianColors.Indigo).copy(alpha = 0.16f))
-                            .border(1.dp, (if (showRaw) ObsidianColors.Amber else ObsidianColors.Indigo).copy(alpha = 0.45f), CircleShape)
-                            .clickable { showRaw = !showRaw }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                    ) {
-                        Text(
-                            if (showRaw) "Raw HF" else entry.styleName,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (showRaw) ObsidianColors.Amber else ObsidianColors.Indigo,
-                        )
-                    }
-                } else {
-                    BadgeChip(entry.styleName, ObsidianColors.Indigo)
-                }
+                BadgeChip(entry.styleName, ObsidianColors.Indigo)
                 Text(dateText, style = MaterialTheme.typography.bodySmall)
             }
             Row {
-                IconButton(onClick = { onCopy(shownText) }, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = { onCopy(entry.refinedText) }, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Rounded.ContentCopy, "Copy", tint = ObsidianColors.TextSecondary, modifier = Modifier.size(16.dp))
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
@@ -887,21 +873,18 @@ private fun TranscriptCard(
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
-        Text(shownText, style = MaterialTheme.typography.bodyMedium, color = ObsidianColors.TextPrimary)
-        Spacer(Modifier.height(6.dp))
-        Text("${entry.modelName} · ${entry.durationSec}s · ${entry.wordCount}w", style = MaterialTheme.typography.bodySmall, color = ObsidianColors.TextMuted)
+        Spacer(Modifier.height(8.dp))
+        Text(entry.refinedText, style = MaterialTheme.typography.bodyMedium, color = ObsidianColors.TextPrimary)
     }
 }
 
-/* ==================== MODELS SCREEN ==================== */
+/* ==================== LANGUAGES SCREEN ==================== */
 
 @Composable
-private fun ModelsScreen(
+private fun LanguagesScreen(
     rows: List<TinyAsrLanguageRow>,
     downloadedMb: Long,
     activeLanguageCode: String,
-    helpersReady: Boolean,
     onRefreshCatalog: () -> Unit,
     onSelectLanguage: (String) -> Unit,
     onDownload: (String) -> Unit,
@@ -912,13 +895,12 @@ private fun ModelsScreen(
         if (search.isBlank()) rows
         else rows.filter {
             it.displayName.contains(search, ignoreCase = true) ||
-                it.code.contains(search, ignoreCase = true) ||
-                it.packFileName.contains(search, ignoreCase = true)
+                it.code.contains(search, ignoreCase = true)
         }
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
@@ -928,11 +910,11 @@ private fun ModelsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column {
-                    Text("Telegram TinyASR (HF)", style = MaterialTheme.typography.headlineSmall)
-                    Text("${rows.size} languages · $downloadedMb MB offline", style = MaterialTheme.typography.bodySmall)
+                    Text("Languages", style = MaterialTheme.typography.headlineSmall)
+                    Text("${rows.size} available · $downloadedMb MB stored offline", style = MaterialTheme.typography.bodySmall)
                 }
                 IconButton(onClick = onRefreshCatalog) {
-                    Icon(Icons.Rounded.Refresh, "Refresh", tint = ObsidianColors.Cyan)
+                    Icon(Icons.Rounded.Refresh, "Refresh", tint = Color(0xFF38BDF8))
                 }
             }
         }
@@ -943,39 +925,18 @@ private fun ModelsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(if (isAuto) Color(0xFF0D2834) else ObsidianColors.Surface)
-                    .border(1.dp, if (isAuto) ObsidianColors.Cyan else ObsidianColors.Border, RoundedCornerShape(18.dp))
+                    .background(if (isAuto) Color(0xFF0E293A) else ObsidianColors.Surface)
+                    .border(1.dp, if (isAuto) Color(0xFF38BDF8) else ObsidianColors.Border, RoundedCornerShape(18.dp))
                     .clickable { onSelectLanguage("auto") }
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Auto-Detect (tinylid)", style = MaterialTheme.typography.titleMedium, color = if (isAuto) ObsidianColors.Cyan else ObsidianColors.TextPrimary)
-                    Text(
-                        if (helpersReady) "Switches only among languages you downloaded"
-                        else "Helpers download automatically with your first pack",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    Text("Auto-Detect", style = MaterialTheme.typography.titleMedium, color = if (isAuto) Color(0xFF38BDF8) else ObsidianColors.TextPrimary)
+                    Text("Automatically switches between your downloaded languages", style = MaterialTheme.typography.bodySmall)
                 }
-                if (isAuto) Icon(Icons.Rounded.CheckCircle, null, tint = ObsidianColors.Cyan)
-            }
-        }
-
-        item {
-            val presets = remember(rows) { rows.filter { it.baseCode in setOf("en", "hi", "mr", "ur", "es", "fr") } }
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                presets.forEach { preset ->
-                    val label = if (preset.isDownloaded) "${preset.displayName} ✓" else preset.displayName
-                    SetupChip(
-                        label = label,
-                        icon = if (preset.isDownloaded) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
-                        onClick = { if (preset.isDownloaded) onSelectLanguage(preset.code) else onDownload(preset.code) },
-                    )
-                }
+                if (isAuto) Icon(Icons.Rounded.CheckCircle, null, tint = Color(0xFF38BDF8))
             }
         }
 
@@ -983,12 +944,12 @@ private fun ModelsScreen(
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Search 75 languages…", color = ObsidianColors.TextMuted) },
+                placeholder = { Text("Search languages…", color = ObsidianColors.TextMuted) },
                 leadingIcon = { Icon(Icons.Rounded.Search, null, tint = ObsidianColors.TextMuted, modifier = Modifier.size(18.dp)) },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = ObsidianColors.Cyan,
+                    focusedBorderColor = Color(0xFF38BDF8),
                     unfocusedBorderColor = ObsidianColors.Border,
                     focusedContainerColor = ObsidianColors.Surface,
                     unfocusedContainerColor = ObsidianColors.Surface,
@@ -1004,11 +965,11 @@ private fun ModelsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (selected) Color(0xFF0D2834) else ObsidianColors.Surface)
-                    .border(1.dp, if (selected) ObsidianColors.Cyan else ObsidianColors.Border, RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (selected) Color(0xFF0E293A) else ObsidianColors.Surface)
+                    .border(1.dp, if (selected) Color(0xFF38BDF8) else ObsidianColors.Border, RoundedCornerShape(18.dp))
                     .clickable { if (row.isDownloaded) onSelectLanguage(row.code) else onDownload(row.code) }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1016,22 +977,26 @@ private fun ModelsScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(row.displayName, style = MaterialTheme.typography.titleMedium)
                         row.variantLabel?.let {
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(8.dp))
                             BadgeChip(it, ObsidianColors.Indigo)
                         }
                     }
-                    Text("${row.packFileName} · v${row.version} · ~32 MB", style = MaterialTheme.typography.bodySmall, color = ObsidianColors.TextMuted)
+                    Text(
+                        if (row.isDownloaded) "Ready offline" else "~32 MB download",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (row.isDownloaded) ObsidianColors.Emerald else ObsidianColors.TextMuted,
+                    )
                 }
                 if (row.isDownloaded) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        BadgeChip(if (selected) "Active" else "Ready", if (selected) ObsidianColors.Cyan else ObsidianColors.Emerald)
+                        BadgeChip(if (selected) "Selected" else "Saved", if (selected) Color(0xFF38BDF8) else ObsidianColors.Emerald)
                         IconButton(onClick = { onDeletePack(row.packFileName) }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Rounded.DeleteOutline, "Delete", tint = ObsidianColors.TextMuted, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.DeleteOutline, "Remove", tint = ObsidianColors.TextMuted, modifier = Modifier.size(16.dp))
                         }
                     }
                 } else {
                     IconButton(onClick = { onDownload(row.code) }, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.Download, "Download", tint = ObsidianColors.Cyan, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.Download, "Download", tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -1040,10 +1005,10 @@ private fun ModelsScreen(
     }
 }
 
-/* ==================== LIBRARY SCREEN ==================== */
+/* ==================== WORDS & SHORTCUTS SCREEN ==================== */
 
 @Composable
-private fun LibraryScreen(
+private fun WordsScreen(
     dictionary: List<VocabularyEntity>,
     snippets: List<SnippetEntity>,
     onAddTerm: (String, String) -> Unit,
@@ -1057,23 +1022,23 @@ private fun LibraryScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 18.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Library", style = MaterialTheme.typography.headlineSmall)
+            Text("Words & Shortcuts", style = MaterialTheme.typography.headlineSmall)
             Button(
                 onClick = { showAddDialog = true },
                 shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = ObsidianColors.Cyan, contentColor = Color(0xFF061018)),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF38BDF8), contentColor = Color(0xFF061018)),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             ) {
                 Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(if (mode == 0) "Add Word" else "Add Snippet", fontWeight = FontWeight.SemiBold)
+                Text(if (mode == 0) "Add Word" else "Add Shortcut", fontWeight = FontWeight.SemiBold)
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -1085,7 +1050,7 @@ private fun LibraryScreen(
                 .border(1.dp, ObsidianColors.Border, CircleShape)
                 .padding(4.dp),
         ) {
-            listOf("Dictionary (${dictionary.size})", "Snippets (${snippets.size})").forEachIndexed { i, title ->
+            listOf("Custom Words (${dictionary.size})", "Shortcuts (${snippets.size})").forEachIndexed { i, title ->
                 val active = mode == i
                 Box(
                     modifier = Modifier
@@ -1096,7 +1061,7 @@ private fun LibraryScreen(
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (active) ObsidianColors.Cyan else ObsidianColors.TextSecondary)
+                    Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (active) Color(0xFF38BDF8) else ObsidianColors.TextSecondary)
                 }
             }
         }
@@ -1105,24 +1070,24 @@ private fun LibraryScreen(
             if (mode == 0) {
                 if (dictionary.isEmpty()) {
                     item {
-                        Text("Add names, jargon, or misspellings for TinyASR context biasing.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+                        Text("Add names or special terms so TinyFlow always spells them right.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
                     }
                 }
                 items(dictionary, key = { it.id }) { item ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(18.dp))
                             .background(ObsidianColors.Surface)
-                            .border(1.dp, ObsidianColors.Border, RoundedCornerShape(16.dp))
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .border(1.dp, ObsidianColors.Border, RoundedCornerShape(18.dp))
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(item.term, style = MaterialTheme.typography.titleMedium)
                             if (item.phoneticHint.isNotBlank()) {
-                                Text("Replaces: \"${item.phoneticHint}\" → \"${item.term}\"", style = MaterialTheme.typography.bodySmall, color = ObsidianColors.Cyan)
+                                Text("Fixes \"${item.phoneticHint}\" → \"${item.term}\"", style = MaterialTheme.typography.bodySmall, color = Color(0xFF38BDF8))
                             }
                         }
                         IconButton(onClick = { onDeleteTerm(item) }) {
@@ -1133,17 +1098,17 @@ private fun LibraryScreen(
             } else {
                 if (snippets.isEmpty()) {
                     item {
-                        Text("Create voice shortcuts like \"my email\" → full signature block.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+                        Text("Say a short trigger like \"my email\" to paste a longer message.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
                     }
                 }
                 items(snippets, key = { it.id }) { snip ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(18.dp))
                             .background(ObsidianColors.Surface)
-                            .border(1.dp, ObsidianColors.Border, RoundedCornerShape(16.dp))
-                            .padding(14.dp),
+                            .border(1.dp, ObsidianColors.Border, RoundedCornerShape(18.dp))
+                            .padding(16.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1170,19 +1135,19 @@ private fun LibraryScreen(
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
             containerColor = ObsidianColors.SurfaceElevated,
-            title = { Text(if (mode == 0) "Add Dictionary Term" else "Add Voice Snippet") },
+            title = { Text(if (mode == 0) "Add Custom Word" else "Add Voice Shortcut") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = fieldA,
                         onValueChange = { fieldA = it },
-                        label = { Text(if (mode == 0) "Correct word / name" else "Spoken trigger") },
+                        label = { Text(if (mode == 0) "Correct word or name" else "Spoken phrase") },
                         singleLine = true,
                     )
                     OutlinedTextField(
                         value = fieldB,
                         onValueChange = { fieldB = it },
-                        label = { Text(if (mode == 0) "Misspelling to replace (optional)" else "Expanded text") },
+                        label = { Text(if (mode == 0) "Common misspelling (optional)" else "Text to insert") },
                         maxLines = if (mode == 0) 1 else 4,
                     )
                 }
@@ -1193,7 +1158,7 @@ private fun LibraryScreen(
                         if (mode == 0) onAddTerm(fieldA, fieldB) else onAddSnippet(fieldA, fieldB)
                         showAddDialog = false
                     }
-                }) { Text("Save", color = ObsidianColors.Cyan, fontWeight = FontWeight.Bold) }
+                }) { Text("Save", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(onClick = { showAddDialog = false }) { Text("Cancel", color = ObsidianColors.TextSecondary) }
@@ -1209,31 +1174,27 @@ private fun SettingsScreen(
     prefsState: TinyFlowPrefsState,
     hasMic: Boolean,
     hasOverlay: Boolean,
-    imeEnabled: Boolean,
-    imeSelected: Boolean,
+    hasAccessibility: Boolean,
     onSetStyle: (String) -> Unit,
     onSetAutoPunctuation: (Boolean) -> Unit,
     onSetSmartFormatting: (Boolean) -> Unit,
     onSetTinyPar: (Boolean) -> Unit,
-    onSetFullContext: (Boolean) -> Unit,
     onSetBarOpacity: (Int) -> Unit,
-    onSetBarDock: (BarDockPosition) -> Unit,
+    onSetOnlyOnCursor: (Boolean) -> Unit,
     onSetHaptics: (Boolean) -> Unit,
-    onSetThreads: (Int) -> Unit,
     onClearHistory: () -> Unit,
     onRequestMic: () -> Unit,
     onOpenOverlay: () -> Unit,
-    onEnableKeyboard: () -> Unit,
-    onSwitchKeyboard: () -> Unit,
+    onOpenAccessibility: () -> Unit,
 ) {
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { Text("Settings", style = MaterialTheme.typography.headlineSmall) }
 
         item {
-            SettingsCard("Accuracy & Formatting") {
+            SettingsCard("Writing Style") {
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1243,7 +1204,7 @@ private fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (active) ObsidianColors.Cyan else ObsidianColors.SurfaceHighest)
+                                .background(if (active) Color(0xFF38BDF8) else ObsidianColors.SurfaceHighest)
                                 .clickable { onSetStyle(id) }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
@@ -1252,80 +1213,32 @@ private fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                ToggleRow("Full-context 2-pass (beam=4)", prefsState.fullContextPass, onSetFullContext)
-                ToggleRow("Paragraph splitting (tinypar)", prefsState.tinyParEnabled, onSetTinyPar)
                 ToggleRow("Auto-punctuation", prefsState.autoPunctuation, onSetAutoPunctuation)
-                ToggleRow("Smart self-corrections & lists", prefsState.smartFormatting, onSetSmartFormatting)
-                ToggleRow("Haptic feedback", prefsState.hapticsEnabled, onSetHaptics)
+                ToggleRow("Smart corrections & lists", prefsState.smartFormatting, onSetSmartFormatting)
+                ToggleRow("Auto-split paragraphs", prefsState.tinyParEnabled, onSetTinyPar)
+                ToggleRow("Vibration feedback", prefsState.hapticsEnabled, onSetHaptics)
             }
         }
 
         item {
-            SettingsCard("Floating Bar") {
-                Text("Opacity: ${prefsState.barOpacity}%", style = MaterialTheme.typography.bodySmall)
+            SettingsCard("Floating Voice Button") {
+                Text("Drag the button anywhere along the left or right edge. It automatically moves up when your keyboard opens.", style = MaterialTheme.typography.bodySmall)
+                ToggleRow("Only show when cursor is active", prefsState.onlyShowOnCursor, onSetOnlyOnCursor)
+                Text("Button opacity: ${prefsState.barOpacity}%", style = MaterialTheme.typography.bodySmall)
                 Slider(
                     value = prefsState.barOpacity.toFloat(),
                     onValueChange = { onSetBarOpacity(it.toInt()) },
                     valueRange = 45f..100f,
-                    colors = SliderDefaults.colors(thumbColor = ObsidianColors.Cyan, activeTrackColor = ObsidianColors.Cyan),
+                    colors = SliderDefaults.colors(thumbColor = Color(0xFF38BDF8), activeTrackColor = Color(0xFF38BDF8)),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BarDockPosition.entries.forEach { dock ->
-                        val active = prefsState.barDock == dock
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (active) Color(0xFF0D2834) else ObsidianColors.SurfaceHighest)
-                                .border(1.dp, if (active) ObsidianColors.Cyan else ObsidianColors.Border, RoundedCornerShape(12.dp))
-                                .clickable { onSetBarDock(dock) }
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                dock.name.lowercase().replaceFirstChar { it.uppercaseChar() },
-                                color = if (active) ObsidianColors.Cyan else ObsidianColors.TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
             }
         }
 
         item {
-            SettingsCard("TinyASR Engine Threads") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(1, 2, 4, 6).forEach { t ->
-                        val active = prefsState.tinyAsrThreads == t
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (active) Color(0xFF0D2834) else ObsidianColors.SurfaceHighest)
-                                .border(1.dp, if (active) ObsidianColors.Indigo else ObsidianColors.Border, RoundedCornerShape(12.dp))
-                                .clickable { onSetThreads(t) }
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("$t×", fontWeight = FontWeight.Bold, color = if (active) ObsidianColors.Indigo else ObsidianColors.TextPrimary)
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            SettingsCard("Permissions (No Accessibility)") {
-                PermRow("Microphone", hasMic, if (hasMic) "Granted" else "Allow", onRequestMic)
-                PermRow("Floating Bar Overlay", hasOverlay, if (hasOverlay) "Granted" else "Allow", onOpenOverlay)
-                PermRow(
-                    "TinyFlow Voice Keyboard",
-                    imeEnabled,
-                    if (imeSelected) "Active" else if (imeEnabled) "Switch" else "Enable",
-                    if (!imeEnabled) onEnableKeyboard else onSwitchKeyboard,
-                )
+            SettingsCard("Permissions") {
+                PermRow("Microphone", hasMic, if (hasMic) "Allowed" else "Allow", onRequestMic)
+                PermRow("Floating Button Overlay", hasOverlay, if (hasOverlay) "Allowed" else "Allow", onOpenOverlay)
+                PermRow("Smart Cursor Paste", hasAccessibility, if (hasAccessibility) "Active" else "Enable", onOpenAccessibility)
             }
         }
 
@@ -1338,7 +1251,7 @@ private fun SettingsScreen(
             ) {
                 Icon(Icons.Rounded.DeleteOutline, null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Clear Transcript History", fontWeight = FontWeight.SemiBold)
+                Text("Clear Saved Notes", fontWeight = FontWeight.SemiBold)
             }
         }
         item { Spacer(Modifier.height(8.dp)) }
@@ -1352,13 +1265,13 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(ObsidianColors.Surface)
-            .border(1.dp, ObsidianColors.Border, RoundedCornerShape(20.dp))
-            .padding(14.dp),
+            .border(1.dp, ObsidianColors.Border, RoundedCornerShape(22.dp))
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.titleMedium, color = ObsidianColors.Cyan)
+        Text(title, style = MaterialTheme.typography.titleMedium, color = Color(0xFF38BDF8))
         content()
     }
 }
@@ -1374,7 +1287,7 @@ private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
         Switch(
             checked = checked,
             onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF061018), checkedTrackColor = ObsidianColors.Cyan),
+            colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF061018), checkedTrackColor = Color(0xFF38BDF8)),
         )
     }
 }
@@ -1399,13 +1312,13 @@ private fun PermRow(label: String, ok: Boolean, actionLabel: String, onClick: ()
 private fun StatPill(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(ObsidianColors.Surface)
-            .border(1.dp, ObsidianColors.Border, RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .border(1.dp, ObsidianColors.Border, RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Text(label, style = MaterialTheme.typography.bodySmall, color = ObsidianColors.TextMuted)
-        Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = accent)
+        Text(value, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = accent)
     }
 }
 
@@ -1416,9 +1329,9 @@ private fun BadgeChip(text: String, color: Color) {
             .clip(CircleShape)
             .background(color.copy(alpha = 0.14f))
             .border(1.dp, color.copy(alpha = 0.35f), CircleShape)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .padding(horizontal = 9.dp, vertical = 3.dp),
     ) {
-        Text(text, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = color)
+        Text(text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = color)
     }
 }
 
@@ -1428,12 +1341,12 @@ private fun SetupChip(label: String, icon: ImageVector, onClick: () -> Unit) {
         modifier = Modifier
             .clip(CircleShape)
             .background(ObsidianColors.SurfaceHighest)
-            .border(1.dp, ObsidianColors.Cyan.copy(alpha = 0.45f), CircleShape)
+            .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f), CircleShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = ObsidianColors.Cyan, modifier = Modifier.size(15.dp))
+        Icon(icon, null, tint = Color(0xFF38BDF8), modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(6.dp))
         Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ObsidianColors.TextPrimary)
     }
@@ -1444,10 +1357,10 @@ private fun DownloadBanner(progress: ModelDownloadProgress, onDismiss: () -> Uni
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .padding(horizontal = 18.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF0D2230))
-            .border(1.dp, ObsidianColors.Cyan.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+            .background(Color(0xFF0E2535))
+            .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.4f), RoundedCornerShape(14.dp))
             .padding(12.dp),
     ) {
         Row(
@@ -1455,7 +1368,7 @@ private fun DownloadBanner(progress: ModelDownloadProgress, onDismiss: () -> Uni
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(progress.statusText, style = MaterialTheme.typography.bodySmall, color = ObsidianColors.Cyan)
+            Text(progress.statusText, style = MaterialTheme.typography.bodySmall, color = Color(0xFF38BDF8))
             if (progress.progress == 0f) {
                 IconButton(onClick = onDismiss, modifier = Modifier.size(22.dp)) {
                     Icon(Icons.Rounded.Close, null, tint = ObsidianColors.TextSecondary, modifier = Modifier.size(14.dp))
@@ -1466,7 +1379,7 @@ private fun DownloadBanner(progress: ModelDownloadProgress, onDismiss: () -> Uni
             Spacer(Modifier.height(6.dp))
             LinearProgressIndicator(
                 progress = { progress.progress },
-                color = ObsidianColors.Cyan,
+                color = Color(0xFF38BDF8),
                 trackColor = ObsidianColors.SurfaceHighest,
                 modifier = Modifier
                     .fillMaxWidth()

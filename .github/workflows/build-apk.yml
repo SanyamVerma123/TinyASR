@@ -100,15 +100,14 @@ jobs:
       - name: Publish GitHub Release APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: "v2.2.${{ github.run_number }}"
-          name: "TinyFlow v2.2.${{ github.run_number }} (2-Pass TinyASR + Floating Bar · arm64-v8a)"
+          tag_name: "v2.3.${{ github.run_number }}"
+          name: "TinyFlow v2.3.${{ github.run_number }} (VoiceInput Pill + Smart Cursor · arm64-v8a)"
           body: |
-            Automated build of **TinyFlow** powered by Telegram's official **TinyASR v10** Hugging Face models.
+            Automated build of **TinyFlow** powered by Telegram's **TinyASR v10**.
 
-            ### Accuracy & UX Upgrades in v2.2
-            - **Real Full-Context 2-Pass (`tinyasr_file_*`, `beam=4`)** on the complete clean recording with 0.35s tail silence padding.
-            - **Zero Dropped Audio Frames:** dedicated `THREAD_PRIORITY_AUDIO` capture thread + 1.5s hardware buffer + unbounded queue.
-            - **Language Isolation Fix:** defaults to `EN` and never passes sibling pack languages (`ru`/`uk`) to `tinylid` unless explicitly downloaded.
-            - **Wispr Flow-Style Floating Bar** (bottom-center by default, draggable to bottom/left/right) with **zero `BIND_ACCESSIBILITY_SERVICE`** so it avoids the Enhanced Fraud Protection hard block.
-            - **Raw HF vs Formatted toggle** on every transcript card so you can inspect the exact model output.
+            ### What's New in v2.3
+            - **@molecule-lab-rushil/voice-input Pill UI:** compact Mic pill expands to rotating rounded square + 12-bar frequency visualizer + `MM:SS` timer, with fast directional paste pulse (`Pasted ✓` / `Copied ✓`).
+            - **Smart Cursor Visibility & Paste:** only appears when a text cursor is active, pastes right at the cursor, and auto-copies to clipboard if the cursor vanished.
+            - **Free Left/Right Positioning + Keyboard Auto-Shift:** drag to any height on the left or right edge; automatically moves up above the keyboard when open.
+            - **Friendly Consumer UI:** clean, approachable Home, Languages, Words & Shortcuts, and Settings screens.
           files: TinyFlow-arm64.apk
