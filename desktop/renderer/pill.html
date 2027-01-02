@@ -311,22 +311,54 @@ function joinWords(words) {
   return out;
 }
 
+function toCleanArrayBuffer(data) {
+  if (!data) return null;
+  if (data instanceof ArrayBuffer) return data.slice(0);
+  const view = data instanceof Uint8Array
+    ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+    : new Uint8Array(data);
+  const copy = new Uint8Array(view.byteLength);
+  copy.set(view);
+  return copy.buffer;
+}
+
+function downsampleTo16k(input, inRate) {
+  if (inRate === 16000) {
+    const c = new Float32Array(input.length);
+    c.set(input);
+    return c;
+  }
+  const ratio = inRate / 16000;
+  const outLen = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(input.length - 1, i0 + 1);
+    const frac = pos - i0;
+    out[i] = input[i0] * (1 - frac) + input[i1] * frac;
+  }
+  return out;
+}
+
 async function initAsrWorker() {
   if (worker) return true;
+  window.tinyflow.log("initAsrWorker start");
   const vadBuf = await window.tinyflow.readModel("silero_vad.onnx");
   const paraBuf = await window.tinyflow.readModel("tinypar.tpar");
-  if (!vadBuf) return false;
+  if (!vadBuf) { window.tinyflow.log("ERR: missing silero_vad.onnx"); return false; }
 
   const wasmBuf = (await window.tinyflow.readWasm("tinyasr-relaxed.wasm"))
     || (await window.tinyflow.readWasm("tinyasr.wasm"));
-  if (!wasmBuf) return false;
+  if (!wasmBuf) { window.tinyflow.log("ERR: missing tinyasr.wasm"); return false; }
 
   worker = new Worker("asr-worker.js");
   return new Promise((resolve) => {
+    worker.onerror = (err) => { window.tinyflow.log("WORKER ERR: " + (err.message || err)); resolve(false); };
     worker.onmessage = (ev) => {
       const m = ev.data;
-      if (m.type === "ready") resolve(true);
-      else if (m.type === "loaded") loadedPacks.add(m.file);
+      if (m.type === "ready") { window.tinyflow.log("worker ready!"); resolve(true); }
+      else if (m.type === "loaded") { window.tinyflow.log("model loaded: " + m.file); loadedPacks.add(m.file); }
       else if (m.type === "events") {
         if (m.reset) { committed = []; partial = ""; }
         for (const e of m.ev || []) {
@@ -339,11 +371,15 @@ async function initAsrWorker() {
       } else if (m.type === "stopped" && stopResolver) {
         stopResolver(); stopResolver = null;
       } else if (m.type === "error") {
+        window.tinyflow.log("TinyASR ERR: " + m.message);
         console.error("TinyASR error:", m.message);
         resolve(false);
       }
     };
-    worker.postMessage({ type: "init", wasm: wasmBuf.buffer.slice(0), vad: vadBuf.buffer.slice(0), para: paraBuf ? paraBuf.buffer.slice(0) : null });
+    const wAB = toCleanArrayBuffer(wasmBuf);
+    const vAB = toCleanArrayBuffer(vadBuf);
+    const pAB = paraBuf ? toCleanArrayBuffer(paraBuf) : null;
+    worker.postMessage({ type: "init", wasm: wAB, vad: vAB, para: pAB }, pAB ? [wAB, vAB, pAB] : [wAB, vAB]);
   });
 }
 
@@ -367,7 +403,7 @@ async function ensurePackLoaded(lang) {
         resolve();
       }
     };
-    worker.postMessage({ type: "model", file: pack, buf: buf.buffer.slice(0) });
+    worker.postMessage({ type: "model", file: pack, buf: toCleanArrayBuffer(buf) });
   });
   return pack;
 }
@@ -383,18 +419,30 @@ async function startDictation() {
   worker.postMessage({ type: "start", file: pack, lang: config.lang });
 
   mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
-  audioCtx = new AudioContext({ sampleRate: 16000 });
+  try {
+    audioCtx = new AudioContext({ sampleRate: 16000 });
+  } catch {
+    audioCtx = new AudioContext();
+  }
+  await audioCtx.resume();
+  const actualRate = audioCtx.sampleRate;
+  window.tinyflow.log("mic started rate=" + actualRate + " state=" + audioCtx.state);
+
   const src = audioCtx.createMediaStreamSource(mediaStream);
   processor = audioCtx.createScriptProcessor(2048, 1, 1);
+  let audioChunksSent = 0;
   processor.onaudioprocess = (e) => {
     if (state !== "listening") return;
     const ch = e.inputBuffer.getChannelData(0);
     let sum = 0;
     for (let i = 0; i < ch.length; i++) sum += ch[i] * ch[i];
     liveAmp = Math.sqrt(sum / ch.length) * 6.5;
-    const copy = new Float32Array(ch.length);
-    copy.set(ch);
-    worker.postMessage({ type: "audio", x: copy }, [copy.buffer]);
+    const pcm16k = downsampleTo16k(ch, actualRate);
+    audioChunksSent++;
+    if (audioChunksSent === 1 || audioChunksSent % 15 === 0) {
+      window.tinyflow.log("audio chunk#" + audioChunksSent + " rms=" + liveAmp.toFixed(3));
+    }
+    worker.postMessage({ type: "audio", x: pcm16k }, [pcm16k.buffer]);
   };
   src.connect(processor);
   processor.connect(audioCtx.destination);
@@ -417,11 +465,12 @@ async function stopAndRefine() {
 
   const raw = (joinWords(committed) || partial).trim();
   const refined = window.TinyFlowRefiner.refine(raw, config.style, config.autoGrammar);
+  window.tinyflow.log("stop raw='" + raw + "' refined='" + refined + "'");
 
   if (refined) {
     await window.tinyflow.deliverText({ text: refined, rawText: raw, lang: config.lang, style: config.style });
     setUiState("done");
-    setTimeout(() => setUiState("idle"), 420);
+    setTimeout(() => setUiState("idle"), 480);
   } else {
     setUiState("idle");
   }
@@ -437,6 +486,8 @@ async function toggleDictation() {
   window.tinyflow.onConfigChanged((c) => { config = c; });
   window.tinyflow.onHotkeyToggle(() => toggleDictation());
   window.tinyflow.onModelsUpdated(() => { loadedPacks.clear(); });
+  // Pre-warm TinyASR WASM + English model in the background so first Alt press is instant!
+  setTimeout(() => ensurePackLoaded(config.lang).catch((e) => window.tinyflow.log("prewarm err: " + e)), 500);
 })();
 </script>
 </body>

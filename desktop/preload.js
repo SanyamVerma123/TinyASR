@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld("tinyflow", {
   pillDragEnd: (x, y) => ipcRenderer.send("pill-drag-end", { x, y }),
   deliverText: (payload) => ipcRenderer.invoke("deliver-text", payload),
   openHub: () => ipcRenderer.send("open-hub"),
+  log: (msg) => ipcRenderer.send("debug-log", String(msg)),
 
   onHotkeyToggle: (cb) => ipcRenderer.on("hotkey-toggle", () => cb()),
   onCursorState: (cb) => ipcRenderer.on("cursor-state", (_, s) => cb(s)),

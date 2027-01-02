@@ -367,23 +367,31 @@ ipcMain.on("pill-drag-end", (_, { x, y }) => {
   resizePill(pillState);
 });
 
+ipcMain.on("open-hub", () => createHubWindow());
+
 ipcMain.handle("deliver-text", async (_, { text, rawText, lang, style }) => {
   const clean = (text || "").trim();
+  dlog("deliver-text len=" + clean.length + " caret=" + cursorState.caretX + "," + cursorState.caretY);
   if (!clean) return { ok: false };
 
-  // Trigger full-screen curved orb convergence animation pill -> exact caret!
+  // Trigger full-screen curved 5-orb convergence animation pill -> exact caret!
   if (pillWin && orbsWin && !orbsWin.isDestroyed()) {
     const pb = pillWin.getBounds();
     const startX = pb.x + pb.width / 2;
     const startY = pb.y + pb.height / 2;
     const disp = screen.getPrimaryDisplay();
     const endX = cursorState.caretX > 0 ? cursorState.caretX : disp.bounds.width / 2;
-    const endY = cursorState.caretY > 0 ? cursorState.caretY : disp.bounds.height * 0.65;
+    const endY = cursorState.caretY > 0 ? cursorState.caretY : disp.bounds.height * 0.62;
+    orbsWin.setBounds(disp.bounds);
     orbsWin.showInactive();
-    orbsWin.webContents.send("fly-orbs", { startX, startY, endX, endY });
+    setTimeout(() => {
+      if (orbsWin && !orbsWin.isDestroyed()) {
+        orbsWin.webContents.send("fly-orbs", { startX, startY, endX, endY });
+      }
+    }, 20);
     setTimeout(() => {
       if (orbsWin && !orbsWin.isDestroyed()) orbsWin.hide();
-    }, 520);
+    }, 760);
   }
 
   // TRUE DIRECT TYPING via Win32 SendInput(KEYEVENTF_UNICODE) — ZERO clipboard usage!
@@ -405,7 +413,12 @@ ipcMain.handle("deliver-text", async (_, { text, rawText, lang, style }) => {
   return { ok: true };
 });
 
-ipcMain.on("open-hub", () => createHubWindow());
+const LOG_PATH = path.join(app.getPath("userData"), "debug.log");
+function dlog(...args) {
+  try { fs.appendFileSync(LOG_PATH, `[${new Date().toISOString()}] ${args.join(" ")}\n`); } catch {}
+}
+
+ipcMain.on("debug-log", (_, msg) => dlog(msg));
 
 app.whenReady().then(() => {
   createPillWindow();
