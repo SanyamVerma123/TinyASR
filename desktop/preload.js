@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld("tinyflow", {
   setPillState: (state) => ipcRenderer.send("pill-state", state),
   pillDragEnd: (x, y) => ipcRenderer.send("pill-drag-end", { x, y }),
   deliverText: (payload) => ipcRenderer.invoke("deliver-text", payload),
+  liveChunk: (text) => ipcRenderer.send("live-chunk", { text }),
   openHub: () => ipcRenderer.send("open-hub"),
   log: (msg) => ipcRenderer.send("debug-log", String(msg)),
 

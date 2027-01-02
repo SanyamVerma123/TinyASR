@@ -28,6 +28,7 @@ data class TinyFlowPrefsState(
     val barYFraction: Float = 0.58f,
     val onlyShowOnCursor: Boolean = true,
     val fullContextPass: Boolean = false, // real-time session already decodes continuously; false = instant finish
+    val liveAnimatedInsert: Boolean = false, // stream words live to cursor with grain flight as you speak
 )
 
 class TinyFlowPreferences(private val context: Context) {
@@ -46,6 +47,7 @@ class TinyFlowPreferences(private val context: Context) {
         val BAR_Y_FRACTION = floatPreferencesKey("bar_y_fraction")
         val ONLY_SHOW_ON_CURSOR = booleanPreferencesKey("only_show_on_cursor")
         val FULL_CONTEXT = booleanPreferencesKey("full_context_pass")
+        val LIVE_ANIMATED_INSERT = booleanPreferencesKey("live_animated_insert")
     }
 
     val prefsFlow: Flow<TinyFlowPrefsState> = context.dataStore.data.map { prefs ->
@@ -64,6 +66,7 @@ class TinyFlowPreferences(private val context: Context) {
             barYFraction = (prefs[Keys.BAR_Y_FRACTION] ?: 0.58f).coerceIn(0.08f, 0.88f),
             onlyShowOnCursor = prefs[Keys.ONLY_SHOW_ON_CURSOR] ?: true,
             fullContextPass = prefs[Keys.FULL_CONTEXT] ?: false,
+            liveAnimatedInsert = prefs[Keys.LIVE_ANIMATED_INSERT] ?: false,
         )
     }
 
@@ -116,5 +119,9 @@ class TinyFlowPreferences(private val context: Context) {
 
     suspend fun setFullContextPass(enabled: Boolean) {
         context.dataStore.edit { it[Keys.FULL_CONTEXT] = enabled }
+    }
+
+    suspend fun setLiveAnimatedInsert(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.LIVE_ANIMATED_INSERT] = enabled }
     }
 }

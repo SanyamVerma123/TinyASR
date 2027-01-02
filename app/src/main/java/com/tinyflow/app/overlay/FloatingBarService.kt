@@ -107,6 +107,9 @@ class FloatingBarService : LifecycleService() {
     private var lastCursorBounds: Rect? = null
     private var lastCaretPoint: PointF? = null
     private var timerJob: Job? = null
+    private var liveStreamedWords = 0
+    private var liveInsertedAny = false
+    private var lastLivePushMs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -234,6 +237,72 @@ class FloatingBarService : LifecycleService() {
         lifecycleScope.launch {
             asrEngine.liveAmplitude.collect { amp ->
                 pillView?.amplitude = amp
+            }
+        }
+
+        // Optional: stream newly stabilized words directly to the cursor with fast grain animation as you speak
+        lifecycleScope.launch {
+            asrEngine.livePartial.collect { partial ->
+                if (uiState != VoicePillState.LISTENING || !latestPrefs.liveAnimatedInsert) return@collect
+                val words = partial.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val stableCount = words.size - 1
+                val now = System.currentTimeMillis()
+                if (stableCount > liveStreamedWords && (now - lastLivePushMs) >= 260L) {
+                    val deltaRaw = words.subList(liveStreamedWords, stableCount).joinToString(" ")
+                    liveStreamedWords = stableCount
+                    lastLivePushMs = now
+                    val delta = com.tinyflow.app.asr.LocalDictationRefiner.refine(
+                        rawText = deltaRaw,
+                        styleId = "style-clean",
+                        autoPunctuation = false,
+                        smartFormatting = latestPrefs.smartFormatting,
+                        splitParagraphs = false,
+                    ).trim().removeSuffix(".")
+                    if (delta.isNotEmpty()) {
+                        val sPt = getPillScreenCenter()
+                        val ePt = getTargetCaretPoint()
+                        launchDictationDuneFlight(sPt, ePt, delta, durationMs = 460L, compact = true)
+                        delay(200L)
+                        val ok = withContext(Dispatchers.Main) {
+                            TinyFlowVoiceImeService.tryInsertAtCursor(delta)
+                        } || CursorBridge.pasteAtCursor(this@FloatingBarService, delta)
+                        if (ok) liveInsertedAny = true
+                    }
+                }
+            }
+        }
+    }
+
+    private fun getPillScreenCenter(): PointF {
+        val pillLoc = IntArray(2)
+        val pv = pillView
+        val lp = params
+        return if (pv != null && pv.isAttachedToWindow) {
+            pv.getLocationOnScreen(pillLoc)
+            PointF(pillLoc[0] + pv.width / 2f, pillLoc[1] + pv.height / 2f)
+        } else if (lp != null) {
+            PointF(lp.x + lp.width / 2f, lp.y + lp.height / 2f)
+        } else {
+            PointF(screenW - 80f, screenH * 0.5f)
+        }
+    }
+
+    private fun getTargetCaretPoint(): PointF {
+        val d = resources.displayMetrics.density
+        val liveCaret = CursorBridge.getLiveCaretPoint() ?: lastCaretPoint
+        val targetBounds = lastCursorBounds
+        return when {
+            liveCaret != null -> PointF(
+                liveCaret.x.coerceIn(16f * d, screenW - 24f * d),
+                liveCaret.y.coerceIn(28f * d, screenH - 28f * d),
+            )
+            targetBounds != null && !targetBounds.isEmpty -> PointF(
+                (targetBounds.left + 18f * d).coerceIn(16f * d, screenW - 24f * d),
+                (targetBounds.top + minOf(22f * d, targetBounds.height() / 2f)).coerceIn(28f * d, screenH - 28f * d),
+            )
+            else -> {
+                val estY = if (currentImeTopPx > 0) currentImeTopPx - 56f else screenH * 0.58f
+                PointF(screenW * 0.25f, estY)
             }
         }
     }
@@ -443,6 +512,9 @@ class FloatingBarService : LifecycleService() {
                 dictionaryTerms = vocab,
             )
             if (ok) {
+                liveStreamedWords = 0
+                liveInsertedAny = false
+                lastLivePushMs = 0L
                 uiState = VoicePillState.LISTENING
                 pillView?.elapsedSeconds = 0
                 applyLayoutForState(VoicePillState.LISTENING, animate = true)
@@ -488,69 +560,54 @@ class FloatingBarService : LifecycleService() {
             )
 
             if (result.refinedText.isNotBlank()) {
+                val finalWords = result.refinedText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val textToSend = when {
+                    liveInsertedAny && liveStreamedWords > 0 && finalWords.size > liveStreamedWords ->
+                        finalWords.drop(liveStreamedWords).joinToString(" ").trim()
+                    liveInsertedAny && liveStreamedWords >= finalWords.size -> ""
+                    else -> result.refinedText
+                }
+
                 // Short crisp visual beat so the pill fills with swirling scramble glyphs
                 val elapsedRefine = System.currentTimeMillis() - refineStartMs
                 if (elapsedRefine < 220L) {
                     delay(220L - elapsedRefine)
                 }
 
-                // Capture EXACT screen coordinates of the floating pill origin
-                val pillLoc = IntArray(2)
-                val pv = pillView
-                val lp = params
-                val startPt = if (pv != null && pv.isAttachedToWindow) {
-                    pv.getLocationOnScreen(pillLoc)
-                    PointF(pillLoc[0] + pv.width / 2f, pillLoc[1] + pv.height / 2f)
-                } else if (lp != null) {
-                    PointF(lp.x + lp.width / 2f, lp.y + lp.height / 2f)
-                } else {
-                    PointF(screenW - 80f, screenH * 0.5f)
-                }
+                var feedbackDelay = 380L
+                if (textToSend.isNotEmpty()) {
+                    val startPt = getPillScreenCenter()
+                    val endPt = getTargetCaretPoint()
 
-                // Target EXACT blinking cursor caret coordinates (never dead-center of a wide text box!)
-                val d = resources.displayMetrics.density
-                val liveCaret = CursorBridge.getLiveCaretPoint() ?: lastCaretPoint
-                val targetBounds = lastCursorBounds
-                val endPt = when {
-                    liveCaret != null -> PointF(
-                        liveCaret.x.coerceIn(16f * d, screenW - 24f * d),
-                        liveCaret.y.coerceIn(28f * d, screenH - 28f * d),
-                    )
-                    targetBounds != null && !targetBounds.isEmpty -> PointF(
-                        (targetBounds.left + 18f * d).coerceIn(16f * d, screenW - 24f * d),
-                        (targetBounds.top + minOf(22f * d, targetBounds.height() / 2f)).coerceIn(28f * d, screenH - 28f * d),
-                    )
-                    else -> {
-                        val estY = if (currentImeTopPx > 0) currentImeTopPx - 56f else screenH * 0.58f
-                        PointF(screenW * 0.25f, estY)
+                    // Adaptive duration matched 1:1 with Desktop
+                    val wordCount = textToSend.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+                    val durationMs = (680L + wordCount * 38L).coerceIn(720L, 1550L)
+
+                    // Launch Dictation Dune scramble-grain flight pill -> EXACT cursor pixel!
+                    launchDictationDuneFlight(startPt, endPt, textToSend, durationMs, compact = false)
+
+                    // Insert directly at cursor as grains arrive & sharpen (matched to Desktop timing!)
+                    val insertDelayMs = minOf(680L, (durationMs * 0.58f).toLong())
+                    delay(insertDelayMs)
+
+                    // Zero-clipboard direct insertion FIRST (IME InputConnection -> Accessibility ACTION_SET_TEXT)
+                    val inserted = withContext(Dispatchers.Main) {
+                        TinyFlowVoiceImeService.tryInsertAtCursor(textToSend)
+                    } || CursorBridge.pasteAtCursor(this@FloatingBarService, textToSend)
+
+                    if (inserted) {
+                        uiState = VoicePillState.PASTED
+                        applyLayoutForState(VoicePillState.PASTED, animate = true)
+                    } else {
+                        val clip = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clip.setPrimaryClip(ClipData.newPlainText("TinyFlow", result.refinedText))
+                        uiState = VoicePillState.COPIED
+                        applyLayoutForState(VoicePillState.COPIED, animate = true)
                     }
-                }
-
-                // Adaptive duration matched 1:1 with Desktop
-                val wordCount = result.refinedText.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
-                val durationMs = (680L + wordCount * 38L).coerceIn(720L, 1550L)
-
-                // Launch Dictation Dune scramble-grain flight pill -> EXACT cursor pixel!
-                launchDictationDuneFlight(startPt, endPt, result.refinedText, durationMs)
-
-                // Insert directly at cursor as grains arrive & sharpen (matched to Desktop timing!)
-                val insertDelayMs = minOf(680L, (durationMs * 0.58f).toLong())
-                delay(insertDelayMs)
-
-                // Zero-clipboard direct insertion FIRST (IME InputConnection -> Accessibility ACTION_SET_TEXT)
-                val inserted = withContext(Dispatchers.Main) {
-                    TinyFlowVoiceImeService.tryInsertAtCursor(result.refinedText)
-                } || CursorBridge.pasteAtCursor(this@FloatingBarService, result.refinedText)
-
-                if (inserted) {
+                    feedbackDelay = (durationMs * 0.45f).toLong().coerceIn(360L, 620L)
+                } else {
                     uiState = VoicePillState.PASTED
                     applyLayoutForState(VoicePillState.PASTED, animate = true)
-                } else {
-                    // Cursor genuinely vanished or standard mode -> copy as safety fallback
-                    val clip = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clip.setPrimaryClip(ClipData.newPlainText("TinyFlow", result.refinedText))
-                    uiState = VoicePillState.COPIED
-                    applyLayoutForState(VoicePillState.COPIED, animate = true)
                 }
 
                 db.dictationDao().insert(
@@ -566,7 +623,7 @@ class FloatingBarService : LifecycleService() {
                     )
                 )
                 prefs.setLastConfidentLanguage(result.detectedLanguage)
-                delay((durationMs * 0.45f).toLong().coerceIn(360L, 620L))
+                delay(feedbackDelay)
             } else {
                 uiState = VoicePillState.ERROR
                 applyLayoutForState(VoicePillState.ERROR, animate = true)
@@ -589,9 +646,10 @@ class FloatingBarService : LifecycleService() {
         end: PointF,
         text: String,
         durationMs: Long,
+        compact: Boolean = false,
     ) {
         if (!Settings.canDrawOverlays(this)) return
-        val flyView = DictationDuneFlightView(this, start, end, text, durationMs)
+        val flyView = DictationDuneFlightView(this, start, end, text, durationMs, compact)
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -1014,6 +1072,7 @@ private class DictationDuneFlightView(
     private val end: PointF,
     rawText: String,
     durationMs: Long,
+    private val compact: Boolean = false,
 ) : View(context) {
 
     private class Grain(
@@ -1033,7 +1092,7 @@ private class DictationDuneFlightView(
 
     private val d = resources.displayMetrics.density
     private val preview: String = rawText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.take(7).joinToString(" ").take(42)
-    private val durSec: Float = (durationMs / 1000f).coerceIn(0.72f, 1.55f)
+    private val durSec: Float = (durationMs / 1000f).coerceIn(if (compact) 0.40f else 0.72f, 1.55f)
     private val totalSec: Float = durSec + 0.42f
     private var elapsedSec: Float = 0f
 
@@ -1133,7 +1192,7 @@ private class DictationDuneFlightView(
             }
         }
 
-        val maxG = 240
+        val maxG = if (compact) 85 else 240
         val count = ptsX.size
         val pickIndices: List<Int> = if (count > maxG) {
             List(maxG) { k -> (((k + Random.nextFloat()) / maxG) * count).toInt().coerceIn(0, count - 1) }

@@ -271,7 +271,8 @@ let startTimeMs = 0;
 let timerInterval = null;
 let animRaf = null;
 let liveAmp = 0;
-let config = { lang: "en", style: "clean", autoGrammar: true };
+let config = { lang: "en", style: "clean", autoGrammar: true, liveAnimatedInsert: false };
+let liveStreamedWords = 0;
 const enhancer = new window.TinyFlowVoiceEnhancer(16000);
 
 function tickAnim(now) {
@@ -401,11 +402,21 @@ async function initAsrWorker() {
       if (m.type === "ready") { window.tinyflow.log("worker ready!"); resolve(true); }
       else if (m.type === "loaded") { window.tinyflow.log("model loaded: " + m.file); loadedPacks.add(m.file); }
       else if (m.type === "events") {
-        if (m.reset) { committed = []; partial = ""; }
+        if (m.reset) { committed = []; partial = ""; liveStreamedWords = 0; }
         for (const e of m.ev || []) {
           if (e.type === "commit") { committed.push(...(e.words || [])); partial = ""; }
           else if (e.type === "replace") { committed = [...(e.words || [])]; partial = ""; }
           else if (e.type === "partial") partial = [joinWords(e.open || []), joinWords(e.tail || [])].filter(Boolean).join(" ");
+        }
+        if (config.liveAnimatedInsert && state === "listening") {
+          const allText = joinWords(committed).trim();
+          const words = allText ? allText.split(/\s+/).filter(Boolean) : [];
+          if (words.length > liveStreamedWords) {
+            const deltaRaw = words.slice(liveStreamedWords).join(" ");
+            liveStreamedWords = words.length;
+            const delta = window.TinyFlowRefiner.refine(deltaRaw, "clean", config.autoGrammar).replace(/\.$/, "").trim();
+            if (delta) window.tinyflow.liveChunk(delta);
+          }
         }
       } else if (m.type === "stopped" && stopResolver) {
         stopResolver(); stopResolver = null;
@@ -443,7 +454,7 @@ async function ensurePackLoaded(lang) {
 }
 
 async function startDictation() {
-  committed = []; partial = ""; liveAmp = 0;
+  committed = []; partial = ""; liveAmp = 0; liveStreamedWords = 0;
   enhancer.reset();
   const pack = await ensurePackLoaded(config.lang);
   if (!pack) { window.tinyflow.openHub(); return; }
@@ -495,12 +506,22 @@ async function stopAndRefine() {
 
   const raw = (joinWords(committed) || partial).trim();
   const refined = window.TinyFlowRefiner.refine(raw, config.style, config.autoGrammar);
-  window.tinyflow.log("stop raw='" + raw + "' refined='" + refined + "'");
+  window.tinyflow.log("stop raw='" + raw + "' refined='" + refined + "' streamed=" + liveStreamedWords);
 
   if (refined) {
-    const res = await window.tinyflow.deliverText({ text: refined, rawText: raw, lang: config.lang, style: config.style });
-    setUiState("done");
-    setTimeout(() => setUiState("idle"), Math.min(720, (res?.durationMs || 720) * 0.65));
+    let toDeliver = refined;
+    if (config.liveAnimatedInsert && liveStreamedWords > 0) {
+      const finalWords = refined.split(/\s+/).filter(Boolean);
+      toDeliver = finalWords.length > liveStreamedWords ? finalWords.slice(liveStreamedWords).join(" ") : "";
+    }
+    if (toDeliver) {
+      const res = await window.tinyflow.deliverText({ text: toDeliver, rawText: raw, lang: config.lang, style: config.style });
+      setUiState("done");
+      setTimeout(() => setUiState("idle"), Math.min(720, (res?.durationMs || 720) * 0.65));
+    } else {
+      setUiState("done");
+      setTimeout(() => setUiState("idle"), 420);
+    }
   } else {
     setUiState("idle");
   }

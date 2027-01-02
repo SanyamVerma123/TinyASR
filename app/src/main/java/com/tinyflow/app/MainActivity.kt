@@ -496,6 +496,7 @@ private fun TinyFlowApp(
                         onSetAutoPunctuation = { scope.launch { prefs.setAutoPunctuation(it) } },
                         onSetSmartFormatting = { scope.launch { prefs.setSmartFormatting(it) } },
                         onSetTinyPar = { scope.launch { prefs.setTinyParEnabled(it) } },
+                        onSetLiveAnimated = { scope.launch { prefs.setLiveAnimatedInsert(it) } },
                         onSetBarOpacity = { scope.launch { prefs.setBarOpacity(it) } },
                         onSetOnlyOnCursor = { scope.launch { prefs.setOnlyShowOnCursor(it) } },
                         onSetHaptics = { scope.launch { prefs.setHapticsEnabled(it) } },
@@ -1349,6 +1350,7 @@ private fun SettingsScreen(
     onSetAutoPunctuation: (Boolean) -> Unit,
     onSetSmartFormatting: (Boolean) -> Unit,
     onSetTinyPar: (Boolean) -> Unit,
+    onSetLiveAnimated: (Boolean) -> Unit,
     onSetBarOpacity: (Int) -> Unit,
     onSetOnlyOnCursor: (Boolean) -> Unit,
     onSetHaptics: (Boolean) -> Unit,
@@ -1386,6 +1388,7 @@ private fun SettingsScreen(
                 ToggleRow("Auto-punctuation", "Adds capitals & ending punctuation automatically", prefsState.autoPunctuation, onSetAutoPunctuation)
                 ToggleRow("Spoken symbols, brackets & emails", "Turns 'full stop', 'in bracket', and emails into real symbols", prefsState.smartFormatting, onSetSmartFormatting)
                 ToggleRow("Auto-split paragraphs", "Breaks long notes into readable paragraphs", prefsState.tinyParEnabled, onSetTinyPar)
+                ToggleRow("Live text as you speak", "Streams words straight to your cursor with grain animation while talking", prefsState.liveAnimatedInsert, onSetLiveAnimated)
                 ToggleRow("Vibration feedback", "Gentle tap when starting and stopping", prefsState.hapticsEnabled, onSetHaptics)
             }
         }

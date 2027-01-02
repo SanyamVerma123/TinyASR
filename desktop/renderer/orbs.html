@@ -46,7 +46,8 @@ let seed = 42;
 const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
 const gauss = () => (rnd() + rnd() + rnd() - 1.5) / 1.5;
 
-let activeFlight = null;
+let activeFlights = [];
+let rafRunning = false;
 
 function grainPos(g, t, out) {
   const u = (t - g.t0) / g.dur;
@@ -65,9 +66,9 @@ function grainPos(g, t, out) {
   return 1;
 }
 
-window.tinyflow.onFlyOrbs(({ startX, startY, endX, endY, text, durationMs }) => {
-  const preview = (text || "").split(/\s+/).filter(Boolean).slice(0, 7).join(" ").slice(0, 42);
-  const durSec = Math.max(0.72, Math.min(1.55, (durationMs || 900) / 1000));
+window.tinyflow.onFlyOrbs(({ startX, startY, endX, endY, text, durationMs, compact }) => {
+  const preview = (text || "").split(/\s+/).filter(Boolean).slice(0, compact ? 4 : 7).join(" ").slice(0, compact ? 28 : 42);
+  const durSec = Math.max(compact ? 0.40 : 0.72, Math.min(1.55, (durationMs || 900) / 1000));
 
   // Sample exact letter pixels of preview text anchored near cursor (endX, endY)
   const fpx = 16;
@@ -95,7 +96,7 @@ window.tinyflow.onFlyOrbs(({ startX, startY, endX, endY, text, durationMs }) => 
   }
 
   // Clamp grain count gracefully for 60fps butter
-  const MAX_G = 280;
+  const MAX_G = compact ? 95 : 280;
   if (pts.length / 2 > MAX_G) {
     const keep = [];
     const n = pts.length / 2;
@@ -141,87 +142,83 @@ window.tinyflow.onFlyOrbs(({ startX, startY, endX, endY, text, durationMs }) => 
     });
   }
 
-  activeFlight = {
+  activeFlights.push({
     grains, preview, boxLeft, boxTop, textH, fpx,
     startMs: performance.now(),
-    totalSec: durSec + 0.42,
+    totalSec: durSec + (compact ? 0.25 : 0.42),
     durSec,
     endX, endY,
-  };
-  requestAnimationFrame(draw);
+  });
+  if (activeFlights.length > 6) activeFlights.shift();
+  if (!rafRunning) { rafRunning = true; requestAnimationFrame(draw); }
 });
 
 const pa = [0, 0], pb = [0, 0];
 function draw(now) {
   ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-  if (!activeFlight) return;
-  const F = activeFlight;
-  const T = (now - F.startMs) / 1000;
+  activeFlights = activeFlights.filter((F) => (now - F.startMs) / 1000 <= F.totalSec);
+  if (!activeFlights.length) { rafRunning = false; return; }
 
-  if (T > F.totalSec) {
-    activeFlight = null;
-    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-    return;
-  }
+  for (const F of activeFlights) {
+    const T = (now - F.startMs) / 1000;
+    const fadeOut = 1 - smooth(F.durSec + 0.08, F.totalSec, T);
+    const dotFade = 1 - smooth(F.durSec * 0.72, F.durSec + 0.06, T);
 
-  const fadeOut = 1 - smooth(F.durSec + 0.08, F.totalSec, T);
-  const dotFade = 1 - smooth(F.durSec * 0.72, F.durSec + 0.06, T);
-
-  // 1) Draw flowing water scramble grains + motion-blur streaks
-  ctx.lineWidth = 1.2;
-  ctx.lineCap = "round";
-  ctx.font = `600 9px ${MONO}`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-
-  for (let i = 0; i < F.grains.length; i++) {
-    const g = F.grains[i];
-    const st = grainPos(g, T, pa);
-    if (st === 0) continue;
-
-    if (st === 1) {
-      grainPos(g, T - 0.014, pb);
-      const sp = Math.hypot(pa[0] - pb[0], pa[1] - pb[1]);
-      if (sp > 1.8) {
-        ctx.strokeStyle = g.color;
-        ctx.globalAlpha = Math.min(0.42, 0.1 + sp / 26);
-        ctx.beginPath(); ctx.moveTo(pb[0], pb[1]); ctx.lineTo(pa[0], pa[1]); ctx.stroke();
-      }
-      // Scramble glyph grain flying like floating water
-      ctx.fillStyle = g.color;
-      ctx.globalAlpha = 0.92;
-      ctx.fillText(g.ch, pa[0], pa[1]);
-    } else if (dotFade > 0.01) {
-      ctx.fillStyle = g.color;
-      ctx.globalAlpha = 0.85 * dotFade;
-      ctx.fillRect(pa[0] - 0.9, pa[1] - 0.9, 1.8, 1.8);
-    }
-  }
-
-  // 2) Smear-to-sharp preview text emerging right at the cursor as grains land!
-  const textOp = smooth(F.durSec * 0.56, F.durSec * 0.84, T) * fadeOut;
-  const blurPx = 4.2 * (1 - smooth(F.durSec * 0.65, F.durSec * 0.96, T));
-  if (textOp > 0.02 && F.preview) {
-    ctx.save();
-    ctx.globalAlpha = textOp;
-    ctx.filter = blurPx > 0.12 ? `blur(${blurPx.toFixed(2)}px)` : "none";
-    ctx.font = `500 ${F.fpx}px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif`;
-    ctx.textAlign = "left";
+    // 1) Draw flowing water scramble grains + motion-blur streaks
+    ctx.lineWidth = 1.2;
+    ctx.lineCap = "round";
+    ctx.font = `600 9px ${MONO}`;
+    ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillStyle = "#ededed";
-    ctx.fillText(F.preview, F.boxLeft + 2, F.boxTop + F.textH / 2);
-    ctx.restore();
-  }
 
-  // 3) Soft arrival glow right at cursor
-  const glowT = smooth(F.durSec * 0.58, F.durSec * 0.95, T);
-  if (glowT > 0 && fadeOut > 0) {
-    ctx.globalAlpha = 0.35 * glowT * fadeOut;
-    ctx.strokeStyle = "#34D399";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(F.endX, F.endY, 6 + glowT * 20, 0, Math.PI * 2);
-    ctx.stroke();
+    for (let i = 0; i < F.grains.length; i++) {
+      const g = F.grains[i];
+      const st = grainPos(g, T, pa);
+      if (st === 0) continue;
+
+      if (st === 1) {
+        grainPos(g, T - 0.014, pb);
+        const sp = Math.hypot(pa[0] - pb[0], pa[1] - pb[1]);
+        if (sp > 1.8) {
+          ctx.strokeStyle = g.color;
+          ctx.globalAlpha = Math.min(0.42, 0.1 + sp / 26);
+          ctx.beginPath(); ctx.moveTo(pb[0], pb[1]); ctx.lineTo(pa[0], pa[1]); ctx.stroke();
+        }
+        ctx.fillStyle = g.color;
+        ctx.globalAlpha = 0.92;
+        ctx.fillText(g.ch, pa[0], pa[1]);
+      } else if (dotFade > 0.01) {
+        ctx.fillStyle = g.color;
+        ctx.globalAlpha = 0.85 * dotFade;
+        ctx.fillRect(pa[0] - 0.9, pa[1] - 0.9, 1.8, 1.8);
+      }
+    }
+
+    // 2) Smear-to-sharp preview text emerging right at the cursor as grains land!
+    const textOp = smooth(F.durSec * 0.56, F.durSec * 0.84, T) * fadeOut;
+    const blurPx = 4.2 * (1 - smooth(F.durSec * 0.65, F.durSec * 0.96, T));
+    if (textOp > 0.02 && F.preview) {
+      ctx.save();
+      ctx.globalAlpha = textOp;
+      ctx.filter = blurPx > 0.12 ? `blur(${blurPx.toFixed(2)}px)` : "none";
+      ctx.font = `500 ${F.fpx}px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#ededed";
+      ctx.fillText(F.preview, F.boxLeft + 2, F.boxTop + F.textH / 2);
+      ctx.restore();
+    }
+
+    // 3) Soft arrival glow right at cursor
+    const glowT = smooth(F.durSec * 0.58, F.durSec * 0.95, T);
+    if (glowT > 0 && fadeOut > 0) {
+      ctx.globalAlpha = 0.35 * glowT * fadeOut;
+      ctx.strokeStyle = "#34D399";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(F.endX, F.endY, 6 + glowT * 20, 0, Math.PI * 2);
+      ctx.stroke();
+    }
   }
 
   ctx.globalAlpha = 1;

@@ -103,15 +103,15 @@ jobs:
       - name: Publish GitHub Release APKs
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: "v2.10.${{ github.run_number }}"
-          name: "TinyFlow v2.10.${{ github.run_number }} (Zero-Clipboard Direct Insert + Exact Caret Flight · Dual APKs)"
+          tag_name: "v2.11.${{ github.run_number }}"
+          name: "TinyFlow v2.11.${{ github.run_number }} (Live Animated Text + Zero-Clipboard Insert + Exact Caret Flight)"
           body: |
             Automated build of **TinyFlow** powered by Telegram's official **TinyASR v10** engine.
 
-            ### What's New in v2.10
-            - **Zero-Clipboard Direct Cursor Insertion:** `FullCursor` now inserts text directly at your blinking cursor via `ACTION_SET_TEXT` + `ACTION_SET_SELECTION` (no `"Copied to clipboard"` toast, no Gboard clipboard popup — just like Windows Desktop `SendInput`!). Falls back to stealth `EXTRA_IS_SENSITIVE` paste + immediate restore/clear only for rare custom editors that reject `ACTION_SET_TEXT`.
-            - **Exact Blinking Caret Targeting:** Reads live pixel-accurate caret coordinates using `EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY` (with left-edge EditText fallback instead of screen-wide box center) and aligns the overlay via `getLocationOnScreen()` so Dictation Dune grains fly directly to where your cursor actually sits.
-            - **Desktop-Matched Flight Speed:** Tightened refining beat (`220 ms`) and synchronized insertion timing (`min(680, durationMs * 0.58) ms`) so mobile feels just as snappy and cohesive as Desktop.
+            ### What's New in v2.11
+            - **Live Text As You Speak (Settings Toggle):** New toggle in Settings streams stabilized words directly to your cursor with overlapping fast Dictation Dune grain-flight animations while you're still speaking (on both Android & Windows Desktop).
+            - **Zero-Clipboard Direct Cursor Insertion:** `FullCursor` writes straight to your cursor via `ACTION_SET_TEXT` + `ACTION_SET_SELECTION` (no `"Copied to clipboard"` toast, no Gboard clipboard strip). Falls back to stealth `EXTRA_IS_SENSITIVE` paste + immediate restore/clear only if a custom editor rejects `ACTION_SET_TEXT`.
+            - **Exact Blinking Caret Targeting:** Reads live pixel-accurate caret coordinates via `EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY` (with left-edge EditText fallback) and aligns the overlay via `getLocationOnScreen()` so grains fly straight to your cursor — never to the center of a wide box.
           files: |
             TinyFlow-arm64-Standard.apk
             TinyFlow-arm64-FullCursor.apk

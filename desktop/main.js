@@ -41,6 +41,7 @@ const DEFAULT_CONFIG = {
   dockSide: "right",
   yFraction: 0.55,
   onlyShowOnCursor: true,
+  liveAnimatedInsert: false,
 };
 
 function readJson(p, fallback) {
@@ -382,6 +383,31 @@ ipcMain.on("pill-drag-end", (_, { x, y }) => {
 
 ipcMain.on("open-hub", () => createHubWindow());
 
+let orbsHideTimer = null;
+ipcMain.on("live-chunk", (_, { text }) => {
+  const clean = (text || "").trim();
+  if (!clean) return;
+  const durationMs = 460;
+  if (pillWin && orbsWin && !orbsWin.isDestroyed()) {
+    const pb = pillWin.getBounds();
+    const startX = pb.x + pb.width / 2;
+    const startY = pb.y + pb.height / 2;
+    const disp = screen.getPrimaryDisplay();
+    const endX = cursorState.caretX > 0 ? cursorState.caretX : disp.bounds.width * 0.25;
+    const endY = cursorState.caretY > 0 ? cursorState.caretY : disp.bounds.height * 0.62;
+    orbsWin.setBounds(disp.bounds);
+    if (!orbsWin.isVisible()) orbsWin.showInactive();
+    orbsWin.webContents.send("fly-orbs", { startX, startY, endX, endY, text: clean, durationMs, compact: true });
+    clearTimeout(orbsHideTimer);
+    orbsHideTimer = setTimeout(() => {
+      if (orbsWin && !orbsWin.isDestroyed()) orbsWin.hide();
+    }, durationMs + 520);
+  }
+  setTimeout(() => {
+    sendHook({ cmd: "type", text: clean + " " });
+  }, 190);
+});
+
 ipcMain.handle("deliver-text", async (_, { text, rawText, lang, style }) => {
   const clean = (text || "").trim();
   const wordCount = clean ? clean.split(/\s+/).filter(Boolean).length : 0;
@@ -405,7 +431,8 @@ ipcMain.handle("deliver-text", async (_, { text, rawText, lang, style }) => {
         orbsWin.webContents.send("fly-orbs", { startX, startY, endX, endY, text: clean, durationMs });
       }
     }, 18);
-    setTimeout(() => {
+    clearTimeout(orbsHideTimer);
+    orbsHideTimer = setTimeout(() => {
       if (orbsWin && !orbsWin.isDestroyed()) orbsWin.hide();
     }, durationMs + 520);
   }
