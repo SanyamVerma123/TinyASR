@@ -202,9 +202,8 @@ class FloatingBarService : LifecycleService() {
                 CursorBridge.isSensitiveField,
                 CursorBridge.imeTopPx,
                 CursorBridge.cursorBounds,
-                CursorBridge.caretPoint,
-            ) { p, cursorActive, sensitive, imeTop, bounds, caret ->
-                OverlaySnapshot(p, cursorActive, sensitive, imeTop, bounds, caret)
+            ) { p, cursorActive, sensitive, imeTop, bounds ->
+                OverlaySnapshot(p, cursorActive, sensitive, imeTop, bounds, CursorBridge.caretPoint.value)
             }.collect { snap ->
                 val posChanged = latestPrefs.dockSide != snap.prefs.dockSide ||
                     abs(latestPrefs.barYFraction - snap.prefs.barYFraction) > 0.01f ||
@@ -237,6 +236,12 @@ class FloatingBarService : LifecycleService() {
         lifecycleScope.launch {
             asrEngine.liveAmplitude.collect { amp ->
                 pillView?.amplitude = amp
+            }
+        }
+
+        lifecycleScope.launch {
+            CursorBridge.caretPoint.collect { pt ->
+                if (pt != null) lastCaretPoint = PointF(pt.x, pt.y)
             }
         }
 
