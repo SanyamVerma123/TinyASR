@@ -105,6 +105,7 @@ class FloatingBarService : LifecycleService() {
     private var screenH = 2200
     private var currentImeTopPx = -1
     private var lastCursorBounds: Rect? = null
+    private var lastCaretPoint: PointF? = null
     private var timerJob: Job? = null
 
     override fun onCreate() {
@@ -198,8 +199,9 @@ class FloatingBarService : LifecycleService() {
                 CursorBridge.isSensitiveField,
                 CursorBridge.imeTopPx,
                 CursorBridge.cursorBounds,
-            ) { p, cursorActive, sensitive, imeTop, bounds ->
-                OverlaySnapshot(p, cursorActive, sensitive, imeTop, bounds)
+                CursorBridge.caretPoint,
+            ) { p, cursorActive, sensitive, imeTop, bounds, caret ->
+                OverlaySnapshot(p, cursorActive, sensitive, imeTop, bounds, caret)
             }.collect { snap ->
                 val posChanged = latestPrefs.dockSide != snap.prefs.dockSide ||
                     abs(latestPrefs.barYFraction - snap.prefs.barYFraction) > 0.01f ||
@@ -208,6 +210,7 @@ class FloatingBarService : LifecycleService() {
                 latestPrefs = snap.prefs
                 currentImeTopPx = snap.imeTop
                 if (snap.bounds != null) lastCursorBounds = Rect(snap.bounds)
+                if (snap.caret != null) lastCaretPoint = PointF(snap.caret.x, snap.caret.y)
 
                 pillView?.opacityFactor = snap.prefs.barOpacity / 100f
                 pillView?.dockSide = snap.prefs.dockSide
@@ -241,6 +244,7 @@ class FloatingBarService : LifecycleService() {
         val sensitive: Boolean,
         val imeTop: Int,
         val bounds: Rect?,
+        val caret: PointF?,
     )
 
     @SuppressLint("ClickableViewAccessibility")
@@ -484,53 +488,65 @@ class FloatingBarService : LifecycleService() {
             )
 
             if (result.refinedText.isNotBlank()) {
-                // Guarantee a crisp visual beat so the pill fills with swirling scramble glyphs
+                // Short crisp visual beat so the pill fills with swirling scramble glyphs
                 val elapsedRefine = System.currentTimeMillis() - refineStartMs
-                if (elapsedRefine < 280L) {
-                    delay(280L - elapsedRefine)
+                if (elapsedRefine < 220L) {
+                    delay(220L - elapsedRefine)
                 }
 
-                // Capture pill origin before animation
+                // Capture EXACT screen coordinates of the floating pill origin
+                val pillLoc = IntArray(2)
+                val pv = pillView
                 val lp = params
-                val startPt = if (lp != null) {
+                val startPt = if (pv != null && pv.isAttachedToWindow) {
+                    pv.getLocationOnScreen(pillLoc)
+                    PointF(pillLoc[0] + pv.width / 2f, pillLoc[1] + pv.height / 2f)
+                } else if (lp != null) {
                     PointF(lp.x + lp.width / 2f, lp.y + lp.height / 2f)
                 } else {
                     PointF(screenW - 80f, screenH * 0.5f)
                 }
 
-                // Target real cursor bounds if known, else center-above-keyboard area
+                // Target EXACT blinking cursor caret coordinates (never dead-center of a wide text box!)
+                val d = resources.displayMetrics.density
+                val liveCaret = CursorBridge.getLiveCaretPoint() ?: lastCaretPoint
                 val targetBounds = lastCursorBounds
-                val endPt = if (targetBounds != null && !targetBounds.isEmpty) {
-                    PointF(
-                        targetBounds.centerX().toFloat().coerceIn(screenW * 0.14f, screenW * 0.86f),
-                        targetBounds.centerY().toFloat().coerceIn(screenH * 0.12f, screenH * 0.88f),
+                val endPt = when {
+                    liveCaret != null -> PointF(
+                        liveCaret.x.coerceIn(16f * d, screenW - 24f * d),
+                        liveCaret.y.coerceIn(28f * d, screenH - 28f * d),
                     )
-                } else {
-                    val estY = if (currentImeTopPx > 0) currentImeTopPx - 56f else screenH * 0.58f
-                    PointF(screenW * 0.5f, estY)
+                    targetBounds != null && !targetBounds.isEmpty -> PointF(
+                        (targetBounds.left + 18f * d).coerceIn(16f * d, screenW - 24f * d),
+                        (targetBounds.top + minOf(22f * d, targetBounds.height() / 2f)).coerceIn(28f * d, screenH - 28f * d),
+                    )
+                    else -> {
+                        val estY = if (currentImeTopPx > 0) currentImeTopPx - 56f else screenH * 0.58f
+                        PointF(screenW * 0.25f, estY)
+                    }
                 }
 
-                // Adaptive duration scaled by text length so water-like grain flight reads clearly
+                // Adaptive duration matched 1:1 with Desktop
                 val wordCount = result.refinedText.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
                 val durationMs = (680L + wordCount * 38L).coerceIn(720L, 1550L)
 
-                // Launch Dictation Dune scramble-grain flight pill -> exact cursor!
+                // Launch Dictation Dune scramble-grain flight pill -> EXACT cursor pixel!
                 launchDictationDuneFlight(startPt, endPt, result.refinedText, durationMs)
 
-                // Paste right as grains arrive & sharpen into crisp text
-                val pasteDelayMs = minOf(720L, (durationMs * 0.62f).toLong())
-                delay(pasteDelayMs)
+                // Insert directly at cursor as grains arrive & sharpen (matched to Desktop timing!)
+                val insertDelayMs = minOf(680L, (durationMs * 0.58f).toLong())
+                delay(insertDelayMs)
 
-                val pasted = CursorBridge.pasteAtCursor(this@FloatingBarService, result.refinedText) ||
-                    withContext(Dispatchers.Main) {
-                        TinyFlowVoiceImeService.tryInsertAtCursor(result.refinedText)
-                    }
+                // Zero-clipboard direct insertion FIRST (IME InputConnection -> Accessibility ACTION_SET_TEXT)
+                val inserted = withContext(Dispatchers.Main) {
+                    TinyFlowVoiceImeService.tryInsertAtCursor(result.refinedText)
+                } || CursorBridge.pasteAtCursor(this@FloatingBarService, result.refinedText)
 
-                if (pasted) {
+                if (inserted) {
                     uiState = VoicePillState.PASTED
                     applyLayoutForState(VoicePillState.PASTED, animate = true)
                 } else {
-                    // Cursor vanished or standard mode -> copy straight to clipboard
+                    // Cursor genuinely vanished or standard mode -> copy as safety fallback
                     val clip = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     clip.setPrimaryClip(ClipData.newPlainText("TinyFlow", result.refinedText))
                     uiState = VoicePillState.COPIED
@@ -550,7 +566,7 @@ class FloatingBarService : LifecycleService() {
                     )
                 )
                 prefs.setLastConfidentLanguage(result.detectedLanguage)
-                delay((durationMs * 0.55f).toLong().coerceIn(420L, 760L))
+                delay((durationMs * 0.45f).toLong().coerceIn(360L, 620L))
             } else {
                 uiState = VoicePillState.ERROR
                 applyLayoutForState(VoicePillState.ERROR, animate = true)
@@ -583,6 +599,7 @@ class FloatingBarService : LifecycleService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         )
@@ -1057,9 +1074,20 @@ private class DictationDuneFlightView(
 
     private val pa = FloatArray(2)
     private val pb = FloatArray(2)
+    private val winLoc = IntArray(2)
+    private var offsetX = 0f
+    private var offsetY = 0f
 
     init {
         buildGrains()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        // Align screen-absolute caret/pill coords perfectly with this overlay window origin
+        getLocationOnScreen(winLoc)
+        offsetX = -winLoc[0].toFloat()
+        offsetY = -winLoc[1].toFloat()
     }
 
     private fun gauss(): Float = (Random.nextFloat() + Random.nextFloat() + Random.nextFloat() - 1.5f) / 1.5f
@@ -1201,6 +1229,9 @@ private class DictationDuneFlightView(
         val fadeOut = 1f - DictationDune.smooth(durSec + 0.08f, totalSec, t)
         val dotFade = 1f - DictationDune.smooth(durSec * 0.72f, durSec + 0.06f, t)
 
+        canvas.save()
+        canvas.translate(offsetX, offsetY)
+
         // 1) Flowing water scramble grains + motion-blur streaks
         for (i in 0 until grains.size) {
             val g = grains[i]
@@ -1248,5 +1279,6 @@ private class DictationDuneFlightView(
             ringPaint.color = Color.argb((0.36f * glowT * fadeOut * 255f).toInt().coerceIn(0, 120), 52, 211, 153)
             canvas.drawCircle(end.x, end.y, (6f + glowT * 20f) * d, ringPaint)
         }
+        canvas.restore()
     }
 }

@@ -103,20 +103,15 @@ jobs:
       - name: Publish GitHub Release APKs
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: "v2.9.${{ github.run_number }}"
-          name: "TinyFlow v2.9.${{ github.run_number }} (Spoken Symbols, Brackets, Emails & Android UI · Dual APKs)"
+          tag_name: "v2.10.${{ github.run_number }}"
+          name: "TinyFlow v2.10.${{ github.run_number }} (Zero-Clipboard Direct Insert + Exact Caret Flight · Dual APKs)"
           body: |
             Automated build of **TinyFlow** powered by Telegram's official **TinyASR v10** engine.
 
-            ### Choose the Right APK
-            1. **`TinyFlow-arm64-FullCursor.apk`** *(Wispr Flow Mode)* — Includes **Smart Cursor Paste (`AccessibilityService`)**: button only appears while typing, auto-moves above keyboard, pastes directly at your cursor in WhatsApp/Telegram/Slack/Gmail (`ACTION_PASTE` with clipboard restore), and includes the Android 13+ Restricted Settings guide. *(If Play Protect blocks browser sideloading, install via USB `adb install -r TinyFlow-arm64-FullCursor.apk`.)*
-            2. **`TinyFlow-arm64-Standard.apk`** *(Play Protect-Safe)* — No `BIND_ACCESSIBILITY_SERVICE`, installs directly from Chrome/Files on every phone/tablet. Use with **TinyFlow Voice Keyboard** or auto-copy (`Copied ✓`).
-
-            ### What's New in v2.9
-            - **Spoken Punctuation & Symbols:** Say `"full stop"`, `"comma"`, `"question mark"`, `"exclamation mark"`, `"colon"`, `"semicolon"`, `"dash"`, `"ellipsis"`, `"percent"`, `"rupees"`, `"dollars"`, `"hashtag"`, `"slash"`, `"backslash"`, `"underscore"`, `"new line"`, `"new paragraph"`, and more — context-guarded so normal English like `"a period of time"` or `"an exclamation"` stays untouched.
-            - **Paired Brackets & Quotes:** Say `"in bracket note"` → `(note)`, `"open square bracket todo close square bracket"` → `[Todo]`, `"open curly bracket … close curly bracket"` → `{…}`, `"in quotes hello"` → `"hello"`.
-            - **Smart Email & URL Formatting:** Say `"john dot doe at gmail dot com"` → `john.doe@gmail.com`, `"sanyam verma one two three at the rate gmail dot com"` → `sanyamverma123@gmail.com`, `"support underscore team at company dot co dot in"` → `support_team@company.co.in`, `"github dot com slash user"` → `github.com/user` (protected from false capitalization or spaces).
-            - **Android-Friendly UI Polish:** Centered tablet-safe layout (`maxWidth = 680dp`), Material 3-style bottom nav with clear labels & thumb-friendly targets, collapsible **Spoken Symbols & Email Guide**, `Raw` / `Refined` peek chip on notes, and clear plain-English setting subtitles.
+            ### What's New in v2.10
+            - **Zero-Clipboard Direct Cursor Insertion:** `FullCursor` now inserts text directly at your blinking cursor via `ACTION_SET_TEXT` + `ACTION_SET_SELECTION` (no `"Copied to clipboard"` toast, no Gboard clipboard popup — just like Windows Desktop `SendInput`!). Falls back to stealth `EXTRA_IS_SENSITIVE` paste + immediate restore/clear only for rare custom editors that reject `ACTION_SET_TEXT`.
+            - **Exact Blinking Caret Targeting:** Reads live pixel-accurate caret coordinates using `EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY` (with left-edge EditText fallback instead of screen-wide box center) and aligns the overlay via `getLocationOnScreen()` so Dictation Dune grains fly directly to where your cursor actually sits.
+            - **Desktop-Matched Flight Speed:** Tightened refining beat (`220 ms`) and synchronized insertion timing (`min(680, durationMs * 0.58) ms`) so mobile feels just as snappy and cohesive as Desktop.
           files: |
             TinyFlow-arm64-Standard.apk
             TinyFlow-arm64-FullCursor.apk

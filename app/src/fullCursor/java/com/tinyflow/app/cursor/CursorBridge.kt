@@ -2,10 +2,15 @@ package com.tinyflow.app.cursor
 
 import android.accessibilityservice.AccessibilityService
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.PointF
 import android.graphics.Rect
+import android.graphics.RectF
+import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -18,13 +23,14 @@ import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
 
 /**
- * FullCursor (Wispr Flow-equivalent) CursorBridge backed by AccessibilityService.
+ * FullCursor CursorBridge backed by AccessibilityService.
  *
- * Uses the exact real-world strategy Wispr Flow uses on Android:
- * - Tracks editable text cursor focus, password-field privacy, cursor screen bounds, and IME height.
- * - Uses ClipboardManager + ACTION_PASTE (with 60ms sync delay for Samsung/MIUI + WhatsApp/Telegram/Slack
- *   compatibility so Send buttons enable and drafts stay in sync!) and falls back to ACTION_SET_TEXT.
- * - Backs up and restores the user's previous clipboard item after pasting.
+ * - Direct zero-clipboard insertion via ACTION_SET_TEXT + ACTION_SET_SELECTION FIRST
+ *   (no "Copied to clipboard" toast, no Gboard clipboard popup — just like Desktop SendInput!).
+ * - Exact blinking caret screen coordinates via API 26+ EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
+ *   (with left-edge EditText fallback so Dictation Dune grains fly straight to the cursor, not center).
+ * - Falls back to stealth ACTION_PASTE (EXTRA_IS_SENSITIVE + immediate restore/clear) only if
+ *   a custom editor rejects ACTION_SET_TEXT.
  */
 object CursorBridge {
     const val supportsAccessibility: Boolean = true
@@ -43,11 +49,16 @@ object CursorBridge {
     private val _cursorBounds = MutableStateFlow<Rect?>(null)
     val cursorBounds: StateFlow<Rect?> = _cursorBounds.asStateFlow()
 
+    private val _caretPoint = MutableStateFlow<PointF?>(null)
+    val caretPoint: StateFlow<PointF?> = _caretPoint.asStateFlow()
+
     fun isServiceEnabled(): Boolean = instanceRef?.get() != null
+
+    fun getLiveCaretPoint(): PointF? = instanceRef?.get()?.computeLiveCaretPoint()
 
     suspend fun pasteAtCursor(context: Context, text: String): Boolean {
         val svc = instanceRef?.get() ?: return false
-        return svc.pasteLikeWisprFlow(context, text)
+        return svc.insertDirectlyAtCursor(context, text)
     }
 
     internal fun updateStates(
@@ -55,11 +66,13 @@ object CursorBridge {
         sensitive: Boolean,
         imeTop: Int,
         bounds: Rect?,
+        caret: PointF?,
     ) {
         _isCursorActive.value = cursorActive
         _isSensitiveField.value = sensitive
         _imeTopPx.value = imeTop
         _cursorBounds.value = bounds
+        _caretPoint.value = caret
     }
 }
 
@@ -76,7 +89,7 @@ class TinyFlowAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        CursorBridge.updateStates(cursorActive = false, sensitive = false, imeTop = -1, bounds = null)
+        CursorBridge.updateStates(cursorActive = false, sensitive = false, imeTop = -1, bounds = null, caret = null)
     }
 
     override fun onDestroy() {
@@ -84,7 +97,57 @@ class TinyFlowAccessibilityService : AccessibilityService() {
         if (CursorBridge.instanceRef?.get() === this) {
             CursorBridge.instanceRef = null
         }
-        CursorBridge.updateStates(cursorActive = false, sensitive = false, imeTop = -1, bounds = null)
+        CursorBridge.updateStates(cursorActive = false, sensitive = false, imeTop = -1, bounds = null, caret = null)
+    }
+
+    private fun extractCaretScreenPoint(focused: AccessibilityNodeInfo, bounds: Rect?): PointF? {
+        val d = resources.displayMetrics.density
+        val existing = focused.text?.toString().orEmpty()
+        val isHint = focused.isShowingHintText || (focused.hintText?.toString()?.equals(existing) == true)
+
+        if (!isHint && existing.isNotEmpty()) {
+            val rawSel = focused.textSelectionStart
+            val selPos = if (rawSel in 0..existing.length) rawSel else existing.length
+            val useRightEdge = selPos > 0
+            val charIdx = if (useRightEdge) selPos - 1 else 0
+
+            val args = Bundle().apply {
+                putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, charIdx)
+                putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, 1)
+            }
+            val got = runCatching {
+                focused.refreshWithExtraData(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY, args)
+            }.getOrDefault(false)
+
+            if (got) {
+                val parcelables = runCatching {
+                    @Suppress("DEPRECATION")
+                    focused.extras?.getParcelableArray(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY)
+                }.getOrNull()
+                val loc = parcelables?.firstOrNull() as? RectF
+                if (loc != null && !loc.isEmpty && loc.left.isFinite() && loc.top.isFinite() && loc.bottom > loc.top) {
+                    val x = if (useRightEdge) loc.right else loc.left
+                    val y = loc.centerY()
+                    if (x >= 0f && y >= 0f) return PointF(x, y)
+                }
+            }
+        }
+
+        // Smart fallback: left text-start edge of the editable box (NOT center of a wide screen box!)
+        if (bounds != null && !bounds.isEmpty) {
+            val x = (bounds.left + 18f * d).coerceAtMost(bounds.right.toFloat())
+            val y = bounds.top + minOf(22f * d, bounds.height() / 2f)
+            return PointF(x, y)
+        }
+        return null
+    }
+
+    fun computeLiveCaretPoint(): PointF? {
+        refreshState()
+        val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
+        if (!focused.isEditable || !focused.isFocusable || focused.isPassword) return null
+        val bounds = Rect().also { focused.getBoundsInScreen(it) }.takeIf { !it.isEmpty }
+        return extractCaretScreenPoint(focused, bounds)
     }
 
     private fun refreshState() {
@@ -108,16 +171,22 @@ class TinyFlowAccessibilityService : AccessibilityService() {
         } else {
             null
         }
+        val caret = if (editable && !isPassword && focused != null) {
+            extractCaretScreenPoint(focused, bounds)
+        } else {
+            null
+        }
 
         CursorBridge.updateStates(
             cursorActive = editable && !isPassword,
             sensitive = isPassword,
             imeTop = imeTop,
             bounds = bounds,
+            caret = caret,
         )
     }
 
-    suspend fun pasteLikeWisprFlow(context: Context, text: String): Boolean = withContext(Dispatchers.Main) {
+    suspend fun insertDirectlyAtCursor(context: Context, text: String): Boolean = withContext(Dispatchers.Main) {
         val clean = text.trim()
         if (clean.isEmpty()) return@withContext false
 
@@ -128,43 +197,26 @@ class TinyFlowAccessibilityService : AccessibilityService() {
             return@withContext false
         }
 
-        // Compute smart leading space based on text before cursor
         val existing = focused.text?.toString().orEmpty()
-        val selStart = focused.textSelectionStart.coerceIn(0, existing.length)
-        val selEnd = focused.textSelectionEnd.coerceIn(selStart, existing.length)
-        val isHintOnly = focused.hintText?.toString()?.equals(existing) == true
+        val isHintOnly = focused.isShowingHintText ||
+            (focused.hintText?.toString()?.equals(existing) == true)
+        val rawStart = focused.textSelectionStart
+        val rawEnd = focused.textSelectionEnd
+        val selStart = if (isHintOnly) 0 else if (rawStart in 0..existing.length) rawStart else existing.length
+        val selEnd = if (isHintOnly) 0 else if (rawEnd in selStart..existing.length) rawEnd else selStart
         val needLead = !isHintOnly && selStart > 0 && !existing[selStart - 1].isWhitespace()
         val toInsert = if (needLead) " $clean" else clean
 
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val previousClip = runCatching {
-            if (clipboard.hasPrimaryClip()) clipboard.primaryClip else null
-        }.getOrNull()
-
-        // Preferred path (WhatsApp / Telegram / Slack / Gmail): ACTION_PASTE triggers native TextWatchers & Send button!
-        clipboard.setPrimaryClip(ClipData.newPlainText("TinyFlow", toInsert))
-        // Short delay prevents Samsung / MIUI clipboard sync race conditions
-        delay(65L)
-
-        val pasted = focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-        if (pasted) {
-            // Restore previous clipboard item after the target app finishes reading it
-            delay(280L)
-            if (previousClip != null) {
-                runCatching { clipboard.setPrimaryClip(previousClip) }
-            }
-            return@withContext true
-        }
-
-        // Fallback path: ACTION_SET_TEXT + explicit selection update
+        // 1. PREFERRED: Direct zero-clipboard insertion via ACTION_SET_TEXT + ACTION_SET_SELECTION
+        //    (Zero "Copied to clipboard" popup, zero Gboard clipboard strip, matches Desktop SendInput!)
         val merged = if (isHintOnly) clean else existing.substring(0, selStart) + toInsert + existing.substring(selEnd)
-        val ok = focused.performAction(
+        val directOk = focused.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
             Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, merged)
             },
         )
-        if (ok) {
+        if (directOk) {
             val newPos = (if (isHintOnly) clean.length else selStart + toInsert.length).coerceIn(0, merged.length)
             focused.performAction(
                 AccessibilityNodeInfo.ACTION_SET_SELECTION,
@@ -173,12 +225,34 @@ class TinyFlowAccessibilityService : AccessibilityService() {
                     putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, newPos)
                 },
             )
-            if (previousClip != null) {
-                runCatching { clipboard.setPrimaryClip(previousClip) }
-            }
             return@withContext true
         }
 
-        false
+        // 2. FALLBACK ONLY (rare custom WebViews/editors rejecting ACTION_SET_TEXT):
+        //    Stealth ACTION_PASTE marked EXTRA_IS_SENSITIVE so Android 13+ hides the clipboard preview,
+        //    then immediately restore previous clipboard (or clear it completely).
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val previousClip = runCatching {
+            if (clipboard.hasPrimaryClip()) clipboard.primaryClip else null
+        }.getOrNull()
+
+        val stealthClip = ClipData.newPlainText("TinyFlow", toInsert).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+        }
+        clipboard.setPrimaryClip(stealthClip)
+        delay(55L)
+
+        val pasted = focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        delay(180L)
+        if (previousClip != null) {
+            runCatching { clipboard.setPrimaryClip(previousClip) }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { clipboard.clearPrimaryClip() }
+        }
+        pasted
     }
 }

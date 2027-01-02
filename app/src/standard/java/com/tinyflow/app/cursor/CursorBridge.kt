@@ -1,6 +1,7 @@
 package com.tinyflow.app.cursor
 
 import android.content.Context
+import android.graphics.PointF
 import android.graphics.Rect
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,7 +26,12 @@ object CursorBridge {
     private val _cursorBounds = MutableStateFlow<Rect?>(null)
     val cursorBounds: StateFlow<Rect?> = _cursorBounds.asStateFlow()
 
+    private val _caretPoint = MutableStateFlow<PointF?>(null)
+    val caretPoint: StateFlow<PointF?> = _caretPoint.asStateFlow()
+
     fun isServiceEnabled(): Boolean = false
+
+    fun getLiveCaretPoint(): PointF? = null
 
     suspend fun pasteAtCursor(context: Context, text: String): Boolean = false
 }
