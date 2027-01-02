@@ -9,7 +9,7 @@ const { spawn } = require("child_process");
 const MODELS_DIR = path.join(app.getPath("userData"), "models");
 const CONFIG_PATH = path.join(app.getPath("userData"), "config.json");
 const HISTORY_PATH = path.join(app.getPath("userData"), "history.json");
-const HOOK_EXE = path.join(__dirname, "native", "TinyFlowHook.exe");
+const HOOK_EXE = path.join(__dirname, "native", "TinyFlowHook2.exe");
 const WASM_DIR = path.join(__dirname, "wasm");
 
 fs.mkdirSync(MODELS_DIR, { recursive: true });
@@ -204,7 +204,9 @@ function startHookHelper() {
     console.error("TinyFlowHook.exe missing:", HOOK_EXE);
     return;
   }
-  hookProc = spawn(HOOK_EXE, [], { stdio: ["pipe", "pipe", "ignore"] });
+  hookProc = spawn(HOOK_EXE, [], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  hookProc.stderr.setEncoding("utf8");
+  hookProc.stderr.on("data", (d) => console.error("Hook stderr:", d));
   let buffer = "";
   hookProc.stdout.setEncoding("utf8");
   hookProc.stdout.on("data", (chunk) => {

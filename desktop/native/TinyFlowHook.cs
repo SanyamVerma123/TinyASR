@@ -1,10 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Windows.Automation;
 using System.Windows.Forms;
 
@@ -31,7 +31,7 @@ namespace TinyFlowHook
         private static IntPtr _hookId = IntPtr.Zero;
         private static LowLevelKeyboardProc _proc = HookCallback;
         private static readonly object _outLock = new object();
-        private static readonly JavaScriptSerializer _json = new JavaScriptSerializer();
+        private static StreamWriter _stdout = null;
 
         private static volatile bool _altDown = false;
         private static volatile bool _altComboUsed = false;
@@ -44,52 +44,20 @@ namespace TinyFlowHook
         private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct KBDLLHOOKSTRUCT
-        {
-            public uint vkCode;
-            public uint scanCode;
-            public uint flags;
-            public uint time;
-            public IntPtr dwExtraInfo;
-        }
-
+        private struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public IntPtr dwExtraInfo; }
         [StructLayout(LayoutKind.Sequential)]
-        private struct RECT
-        {
-            public int Left;
-            public int Top;
-            public int Right;
-            public int Bottom;
-        }
-
+        private struct RECT { public int Left, Top, Right, Bottom; }
         [StructLayout(LayoutKind.Sequential)]
-        private struct POINT
-        {
-            public int X;
-            public int Y;
-        }
-
+        private struct POINT { public int X, Y; }
         [StructLayout(LayoutKind.Sequential)]
         private struct GUITHREADINFO
         {
-            public int cbSize;
-            public int flags;
-            public IntPtr hwndActive;
-            public IntPtr hwndFocus;
-            public IntPtr hwndCapture;
-            public IntPtr hwndMenuOwner;
-            public IntPtr hwndMoveSize;
-            public IntPtr hwndCaret;
+            public int cbSize, flags;
+            public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
             public RECT rcCaret;
         }
-
         [StructLayout(LayoutKind.Sequential)]
-        private struct INPUT
-        {
-            public uint type;
-            public InputUnion U;
-        }
-
+        private struct INPUT { public uint type; public InputUnion U; }
         [StructLayout(LayoutKind.Explicit)]
         private struct InputUnion
         {
@@ -97,83 +65,94 @@ namespace TinyFlowHook
             [FieldOffset(0)] public KEYBDINPUT ki;
             [FieldOffset(0)] public HARDWAREINPUT hi;
         }
-
         [StructLayout(LayoutKind.Sequential)]
-        private struct MOUSEINPUT
-        {
-            public int dx;
-            public int dy;
-            public uint mouseData;
-            public uint dwFlags;
-            public uint time;
-            public IntPtr dwExtraInfo;
-        }
-
+        private struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
         [StructLayout(LayoutKind.Sequential)]
-        private struct KEYBDINPUT
-        {
-            public ushort wVk;
-            public ushort wScan;
-            public uint dwFlags;
-            public uint time;
-            public IntPtr dwExtraInfo;
-        }
-
+        private struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
         [StructLayout(LayoutKind.Sequential)]
-        private struct HARDWAREINPUT
-        {
-            public uint uMsg;
-            public ushort wParamL;
-            public ushort wParamH;
-        }
+        private struct HARDWAREINPUT { public uint uMsg; public ushort wParamL, wParamH; }
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
-
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool UnhookWindowsHookEx(IntPtr hhk);
-
         [DllImport("user32.dll")]
         private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
-
         [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern IntPtr GetModuleHandle(string lpModuleName);
-
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
-
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
-
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
-
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
-        private static void Emit(object obj)
+        private static void EmitRaw(string json)
         {
             lock (_outLock)
             {
                 try
                 {
-                    Console.Out.WriteLine(_json.Serialize(obj));
-                    Console.Out.Flush();
+                    if (_stdout != null)
+                    {
+                        _stdout.WriteLine(json);
+                        _stdout.Flush();
+                    }
                 }
                 catch { }
             }
         }
 
-        private static bool IsAltKey(uint vk)
+        private static string ExtractJsonString(string json, string key)
         {
-            return vk == VK_LMENU || vk == VK_RMENU || vk == VK_MENU;
+            string pattern = "\"" + key + "\"";
+            int idx = json.IndexOf(pattern, StringComparison.Ordinal);
+            if (idx < 0) return null;
+            idx = json.IndexOf(':', idx + pattern.Length);
+            if (idx < 0) return null;
+            idx = json.IndexOf('"', idx + 1);
+            if (idx < 0) return null;
+            var sb = new StringBuilder();
+            for (int i = idx + 1; i < json.Length; i++)
+            {
+                char c = json[i];
+                if (c == '\\' && i + 1 < json.Length)
+                {
+                    char n = json[++i];
+                    if (n == '"') sb.Append('"');
+                    else if (n == '\\') sb.Append('\\');
+                    else if (n == 'n') sb.Append('\n');
+                    else if (n == 'r') sb.Append('\r');
+                    else if (n == 't') sb.Append('\t');
+                    else if (n == 'u' && i + 4 < json.Length)
+                    {
+                        string hex = json.Substring(i + 1, 4);
+                        int code;
+                        if (int.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out code))
+                        {
+                            sb.Append((char)code);
+                            i += 4;
+                        }
+                    }
+                    else sb.Append(n);
+                }
+                else if (c == '"')
+                {
+                    return sb.ToString();
+                }
+                else sb.Append(c);
+            }
+            return sb.ToString();
         }
+
+        private static bool IsAltKey(uint vk) { return vk == VK_LMENU || vk == VK_RMENU || vk == VK_MENU; }
 
         private static IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
@@ -181,16 +160,11 @@ namespace TinyFlowHook
             {
                 int msg = wParam.ToInt32();
                 var kb = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
-
                 if (IsAltKey(kb.vkCode))
                 {
                     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
                     {
-                        if (!_altDown)
-                        {
-                            _altDown = true;
-                            _altComboUsed = false;
-                        }
+                        if (!_altDown) { _altDown = true; _altComboUsed = false; }
                     }
                     else if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
                     {
@@ -199,20 +173,13 @@ namespace TinyFlowHook
                         _altComboUsed = false;
                         if (cleanTap)
                         {
-                            Emit(new
-                            {
-                                @event = "alt_tap",
-                                hasCursor = _hasCursor,
-                                caretX = _caretX,
-                                caretY = _caretY,
-                                key = kb.vkCode == VK_RMENU ? "right" : "left"
-                            });
+                            EmitRaw("{\"event\":\"alt_tap\",\"hasCursor\":" + (_hasCursor ? "true" : "false")
+                                + ",\"caretX\":" + _caretX + ",\"caretY\":" + _caretY + "}");
                         }
                     }
                 }
                 else if (_altDown && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN))
                 {
-                    // Alt+Tab, Alt+F4, Alt+Left, etc. -> ignore so we never hijack shortcuts
                     _altComboUsed = true;
                 }
             }
@@ -227,14 +194,11 @@ namespace TinyFlowHook
                 {
                     bool found = false;
                     int cx = -1, cy = -1;
-
                     IntPtr fg = GetForegroundWindow();
                     if (fg != IntPtr.Zero)
                     {
                         uint pid;
                         uint tid = GetWindowThreadProcessId(fg, out pid);
-
-                        // 1) Fast Win32 caret detection (Notepad, Win32 edits, terminals, etc.)
                         var gti = new GUITHREADINFO();
                         gti.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
                         if (GetGUIThreadInfo(tid, ref gti) && gti.hwndCaret != IntPtr.Zero)
@@ -242,13 +206,10 @@ namespace TinyFlowHook
                             POINT pt = new POINT { X = gti.rcCaret.Left, Y = (gti.rcCaret.Top + gti.rcCaret.Bottom) / 2 };
                             if (ClientToScreen(gti.hwndCaret, ref pt) && (pt.X > 0 || pt.Y > 0))
                             {
-                                found = true;
-                                cx = pt.X;
-                                cy = pt.Y;
+                                found = true; cx = pt.X; cy = pt.Y;
                             }
                         }
 
-                        // 2) UI Automation fallback (Chrome, Edge, VS Code, Electron, WhatsApp, Slack, Word)
                         if (!found)
                         {
                             var el = AutomationElement.FocusedElement;
@@ -257,7 +218,6 @@ namespace TinyFlowHook
                                 var current = el.Current;
                                 bool isPwd = false;
                                 try { isPwd = current.IsPassword; } catch { }
-
                                 if (!isPwd)
                                 {
                                     bool editable = false;
@@ -271,12 +231,9 @@ namespace TinyFlowHook
                                     if (!editable && (ct == ControlType.Edit || ct == ControlType.Document))
                                     {
                                         object tpObj;
-                                        if (el.TryGetCurrentPattern(TextPattern.Pattern, out tpObj))
-                                            editable = true;
-                                        else if (ct == ControlType.Edit && current.IsEnabled && current.IsKeyboardFocusable)
-                                            editable = true;
+                                        if (el.TryGetCurrentPattern(TextPattern.Pattern, out tpObj)) editable = true;
+                                        else if (ct == ControlType.Edit && current.IsEnabled && current.IsKeyboardFocusable) editable = true;
                                     }
-
                                     if (editable)
                                     {
                                         found = true;
@@ -290,20 +247,15 @@ namespace TinyFlowHook
                                                 if (sel != null && sel.Length > 0)
                                                 {
                                                     var rects = sel[0].GetBoundingRectangles();
-                                                    if (rects != null && rects.Length > 0)
+                                                    if (rects != null && rects.Length > 0 && !double.IsInfinity(rects[0].Left))
                                                     {
-                                                        var r = rects[0];
-                                                        if (!double.IsInfinity(r.Left) && !double.IsNaN(r.Left))
-                                                        {
-                                                            cx = (int)r.Left;
-                                                            cy = (int)(r.Top + r.Height / 2.0);
-                                                        }
+                                                        cx = (int)rects[0].Left;
+                                                        cy = (int)(rects[0].Top + rects[0].Height / 2.0);
                                                     }
                                                 }
                                             }
                                         }
                                         catch { }
-
                                         if (cx < 0 || cy < 0)
                                         {
                                             var br = current.BoundingRectangle;
@@ -320,23 +272,13 @@ namespace TinyFlowHook
                     }
 
                     _hasCursor = found;
-                    if (found)
-                    {
-                        _caretX = cx;
-                        _caretY = cy;
-                    }
-
+                    if (found) { _caretX = cx; _caretY = cy; }
                     int sig = (found ? 1 : 0) * 10000000 + ((cx / 16) & 0x3FF) * 1024 + ((cy / 16) & 0x3FF);
                     if (sig != _lastCursorSig)
                     {
                         _lastCursorSig = sig;
-                        Emit(new
-                        {
-                            @event = "cursor",
-                            active = found,
-                            caretX = cx,
-                            caretY = cy
-                        });
+                        EmitRaw("{\"event\":\"cursor\",\"active\":" + (found ? "true" : "false")
+                            + ",\"caretX\":" + cx + ",\"caretY\":" + cy + "}");
                     }
                 }
                 catch { }
@@ -347,32 +289,15 @@ namespace TinyFlowHook
         private static void TypeUnicodeDirect(string text)
         {
             if (string.IsNullOrEmpty(text)) return;
-
-            // Release Alt if somehow held so typed chars aren't treated as Alt shortcuts
-            var list = new System.Collections.Generic.List<INPUT>(text.Length * 2);
+            var list = new List<INPUT>(text.Length * 2);
             foreach (char ch in text)
             {
                 if (ch == '\r') continue;
-                if (ch == '\n')
-                {
-                    list.Add(MakeVk(VK_RETURN, false));
-                    list.Add(MakeVk(VK_RETURN, true));
-                }
-                else if (ch == '\t')
-                {
-                    list.Add(MakeVk(VK_TAB, false));
-                    list.Add(MakeVk(VK_TAB, true));
-                }
-                else
-                {
-                    list.Add(MakeUnicode(ch, false));
-                    list.Add(MakeUnicode(ch, true));
-                }
+                if (ch == '\n') { list.Add(MakeVk(VK_RETURN, false)); list.Add(MakeVk(VK_RETURN, true)); }
+                else if (ch == '\t') { list.Add(MakeVk(VK_TAB, false)); list.Add(MakeVk(VK_TAB, true)); }
+                else { list.Add(MakeUnicode(ch, false)); list.Add(MakeUnicode(ch, true)); }
             }
-
             if (list.Count == 0) return;
-
-            // Send in chunks of 64 events for ultra-fast, rock-solid direct cursor typing
             int size = Marshal.SizeOf(typeof(INPUT));
             const int chunk = 64;
             for (int i = 0; i < list.Count; i += chunk)
@@ -389,7 +314,6 @@ namespace TinyFlowHook
         {
             var inp = new INPUT();
             inp.type = INPUT_KEYBOARD;
-            inp.U.ki.wVk = 0;
             inp.U.ki.wScan = ch;
             inp.U.ki.dwFlags = KEYEVENTF_UNICODE | (keyUp ? KEYEVENTF_KEYUP : 0);
             return inp;
@@ -400,7 +324,6 @@ namespace TinyFlowHook
             var inp = new INPUT();
             inp.type = INPUT_KEYBOARD;
             inp.U.ki.wVk = vk;
-            inp.U.ki.wScan = 0;
             inp.U.ki.dwFlags = keyUp ? KEYEVENTF_KEYUP : 0;
             return inp;
         }
@@ -409,24 +332,24 @@ namespace TinyFlowHook
         {
             try
             {
-                string line;
-                while ((line = Console.In.ReadLine()) != null)
+                using (var reader = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false)))
                 {
-                    if (string.IsNullOrWhiteSpace(line)) continue;
-                    var msg = _json.Deserialize<System.Collections.Generic.Dictionary<string, object>>(line);
-                    if (msg == null || !msg.ContainsKey("cmd")) continue;
-                    string cmd = Convert.ToString(msg["cmd"]);
-                    if (cmd == "type" && msg.ContainsKey("text"))
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
                     {
-                        string text = Convert.ToString(msg["text"]);
-                        TypeUnicodeDirect(text);
-                        Emit(new { @event = "typed", ok = true, length = text.Length });
-                    }
-                    else if (cmd == "quit")
-                    {
-                        _running = false;
-                        Application.Exit();
-                        break;
+                        string cmd = ExtractJsonString(line, "cmd");
+                        if (cmd == "type")
+                        {
+                            string text = ExtractJsonString(line, "text") ?? "";
+                            TypeUnicodeDirect(text);
+                            EmitRaw("{\"event\":\"typed\",\"ok\":true,\"length\":" + text.Length + "}");
+                        }
+                        else if (cmd == "quit")
+                        {
+                            _running = false;
+                            Application.Exit();
+                            break;
+                        }
                     }
                 }
             }
@@ -436,26 +359,19 @@ namespace TinyFlowHook
         [STAThread]
         static void Main()
         {
-            Console.InputEncoding = Encoding.UTF8;
-            Console.OutputEncoding = Encoding.UTF8;
-
+            _stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
             using (var curProcess = Process.GetCurrentProcess())
             using (var curModule = curProcess.MainModule)
             {
                 _hookId = SetWindowsHookEx(WH_KEYBOARD_LL, _proc, GetModuleHandle(curModule.ModuleName), 0);
             }
-
-            Emit(new { @event = "ready", hookOk = _hookId != IntPtr.Zero });
-
+            EmitRaw("{\"event\":\"ready\",\"hookOk\":" + (_hookId != IntPtr.Zero ? "true" : "false") + "}");
             var pollThread = new Thread(CursorPollLoop) { IsBackground = true };
             pollThread.SetApartmentState(ApartmentState.MTA);
             pollThread.Start();
-
             var inThread = new Thread(StdinLoop) { IsBackground = true };
             inThread.Start();
-
             Application.Run();
-
             _running = false;
             if (_hookId != IntPtr.Zero) UnhookWindowsHookEx(_hookId);
         }
