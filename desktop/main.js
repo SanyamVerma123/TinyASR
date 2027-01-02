@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, screen, Tray, Menu, nativeImage } = require("electron");
+const { app, BrowserWindow, ipcMain, screen, Tray, Menu, nativeImage, dialog, shell } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const https = require("https");
@@ -9,6 +9,7 @@ const { spawn } = require("child_process");
 const MODELS_DIR = path.join(app.getPath("userData"), "models");
 const CONFIG_PATH = path.join(app.getPath("userData"), "config.json");
 const HISTORY_PATH = path.join(app.getPath("userData"), "history.json");
+const LIBRARY_PATH = path.join(app.getPath("userData"), "library.json");
 const HOOK_EXE = path.join(__dirname, "native", "TinyFlowHook2.exe");
 const WASM_DIR = path.join(__dirname, "wasm");
 
@@ -62,6 +63,18 @@ try {
   if (fs.existsSync(HISTORY_PATH)) history = JSON.parse(fs.readFileSync(HISTORY_PATH, "utf8"));
 } catch {}
 
+let library = { words: [], snippets: [] };
+try {
+  if (fs.existsSync(LIBRARY_PATH)) {
+    const parsed = JSON.parse(fs.readFileSync(LIBRARY_PATH, "utf8"));
+    library = {
+      words: Array.isArray(parsed.words) ? parsed.words : [],
+      snippets: Array.isArray(parsed.snippets) ? parsed.snippets : [],
+    };
+  }
+} catch {}
+let isQuitting = false;
+
 let pillWin = null;
 let orbsWin = null;
 let hubWin = null;
@@ -106,37 +119,46 @@ function updatePillVisibility() {
 
 function resizePill(state) {
   pillState = state;
+  hubWin?.webContents.send("pill-state-changed", state);
   if (!pillWin || pillWin.isDestroyed()) return;
   const b = getPillTargetBounds(state);
   pillWin.setBounds(b, false);
   updatePillVisibility();
 }
 
-function createTrayIcon() {
-  // Simple crisp cyan circle tray icon (16x16 PNG via SVG data URL not needed; use raw bitmap)
-  const size = 16;
+function createAppIcon(size = 32) {
   const buf = Buffer.alloc(size * size * 4);
   const cx = size / 2 - 0.5;
   const cy = size / 2 - 0.5;
+  const rOuter = size * 0.46;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const dist = Math.hypot(x - cx, y - cy);
       const i = (y * size + x) * 4;
-      if (dist <= 6.8) {
-        buf[i] = 248;     // B (#38BDF8)
-        buf[i + 1] = 189; // G
-        buf[i + 2] = 56;  // R
-        buf[i + 3] = 255; // A
-      }
-      if (dist <= 3.0) {
-        buf[i] = 255;
-        buf[i + 1] = 255;
-        buf[i + 2] = 255;
+      if (dist <= rOuter) {
+        const t = (x + y) / (size * 2);
+        // Gradient from #38BDF8 (BGR: 248,189,56) to #818CF8 (BGR: 248,140,129)
+        buf[i] = 248;
+        buf[i + 1] = Math.round(189 + (140 - 189) * t);
+        buf[i + 2] = Math.round(56 + (129 - 56) * t);
         buf[i + 3] = 255;
+        // Draw crisp dark mic capsule in center
+        const nx = (x - cx) / (size * 0.16);
+        const ny = (y - (cy - size * 0.05)) / (size * 0.24);
+        const cap = Math.abs(nx) <= 0.72 && Math.abs(ny) <= 0.88 && (Math.abs(ny) < 0.4 || Math.hypot(nx / 0.72, (Math.abs(ny) - 0.4) / 0.48) <= 1);
+        const stem = Math.abs(x - cx) <= Math.max(1, size * 0.045) && y >= cy + size * 0.14 && y <= cy + size * 0.30;
+        const base = Math.abs(x - cx) <= size * 0.14 && Math.abs(y - (cy + size * 0.30)) <= Math.max(1, size * 0.038);
+        if (cap || stem || base) {
+          buf[i] = 24; buf[i + 1] = 16; buf[i + 2] = 6; buf[i + 3] = 255;
+        }
       }
     }
   }
   return nativeImage.createFromBitmap(buf, { width: size, height: size });
+}
+
+function createTrayIcon() {
+  return createAppIcon(16);
 }
 
 function createPillWindow() {
@@ -193,15 +215,26 @@ function createOrbsWindow() {
 
 function createHubWindow() {
   if (hubWin && !hubWin.isDestroyed()) {
+    if (hubWin.isMinimized()) hubWin.restore();
     hubWin.show();
     hubWin.focus();
     return;
   }
   hubWin = new BrowserWindow({
-    width: 460,
-    height: 640,
-    backgroundColor: "#0A0D12",
+    width: 1020,
+    height: 700,
+    minWidth: 780,
+    minHeight: 540,
+    center: true,
+    icon: createAppIcon(64),
+    backgroundColor: "#090C12",
     title: "TinyFlow Desktop",
+    titleBarStyle: "hidden",
+    titleBarOverlay: {
+      color: "#0C1018",
+      symbolColor: "#CBD5E1",
+      height: 40,
+    },
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -210,6 +243,12 @@ function createHubWindow() {
     },
   });
   hubWin.loadFile(path.join(__dirname, "renderer", "hub.html"));
+  hubWin.on("close", (e) => {
+    if (!isQuitting) {
+      e.preventDefault();
+      hubWin.hide(); // Keep running in tray with Alt-key dictation ready
+    }
+  });
   hubWin.on("closed", () => { hubWin = null; });
 }
 
@@ -355,6 +394,68 @@ ipcMain.handle("clear-history", () => {
   return [];
 });
 
+ipcMain.handle("delete-note", (_, id) => {
+  history = history.filter((h) => h.id !== id);
+  writeJson(HISTORY_PATH, history);
+  return history;
+});
+
+ipcMain.handle("export-history", async (_, fmt = "md") => {
+  const { canceled, filePath } = await dialog.showSaveDialog(hubWin || undefined, {
+    title: "Export TinyFlow Notes",
+    defaultPath: `TinyFlow-Notes.${fmt === "txt" ? "txt" : "md"}`,
+    filters: fmt === "txt"
+      ? [{ name: "Text File", extensions: ["txt"] }]
+      : [{ name: "Markdown", extensions: ["md"] }],
+  });
+  if (canceled || !filePath) return { ok: false };
+  const body = history.map((h) => {
+    const dt = new Date(h.at).toLocaleString();
+    return fmt === "txt"
+      ? `[${dt}] (${h.lang.toUpperCase()} · ${h.style})\n${h.text}\n`
+      : `### ${dt} · \`${h.lang.toUpperCase()}\` · ${h.style}\n\n${h.text}\n`;
+  }).join(fmt === "txt" ? "\n---\n\n" : "\n---\n\n");
+  fs.writeFileSync(filePath, body, "utf8");
+  return { ok: true, filePath };
+});
+
+ipcMain.handle("get-library", () => library);
+ipcMain.handle("save-library", (_, next) => {
+  library = {
+    words: Array.isArray(next?.words) ? next.words : [],
+    snippets: Array.isArray(next?.snippets) ? next.snippets : [],
+  };
+  writeJson(LIBRARY_PATH, library);
+  pillWin?.webContents.send("library-updated", library);
+  return library;
+});
+
+ipcMain.handle("get-autostart", () => {
+  try { return !!app.getLoginItemSettings().openAtLogin; } catch { return false; }
+});
+ipcMain.handle("set-autostart", (_, enabled) => {
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: !!enabled,
+      path: "wscript.exe",
+      args: [path.join(__dirname, "LaunchTinyFlow.vbs")],
+    });
+    return true;
+  } catch { return false; }
+});
+
+ipcMain.handle("delete-model", (_, fileName) => {
+  const allowed = Object.keys(MODEL_URLS);
+  if (!allowed.includes(fileName)) return false;
+  const p = path.join(MODELS_DIR, fileName);
+  try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch {}
+  pillWin?.webContents.send("models-updated");
+  return true;
+});
+
+ipcMain.handle("open-models-folder", () => shell.openPath(MODELS_DIR));
+ipcMain.on("trigger-dictation", () => pillWin?.webContents.send("hotkey-toggle"));
+
 ipcMain.handle("get-model-status", () => getPackStatus());
 ipcMain.handle("download-pack", (_, packKey) => ensureModelPack(packKey));
 
@@ -472,33 +573,37 @@ app.whenReady().then(() => {
   startHookHelper();
 
   tray = new Tray(createTrayIcon());
-  tray.setToolTip("TinyFlow — Press Alt on any text cursor");
+  tray.setToolTip("TinyFlow Desktop — Click to open or press Alt on any text box");
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: "Open TinyFlow Hub", click: () => createHubWindow() },
+    { label: "Open TinyFlow Desktop", click: () => createHubWindow() },
+    { label: "Start / Stop Dictation (Alt)", click: () => pillWin?.webContents.send("hotkey-toggle") },
     {
-      label: "Only show on cursor",
+      label: "Only show button on cursor",
       type: "checkbox",
       checked: config.onlyShowOnCursor,
       click: (item) => {
         config.onlyShowOnCursor = item.checked;
         writeJson(CONFIG_PATH, config);
         updatePillVisibility();
+        hubWin?.webContents.send("config-changed", config);
       },
     },
     { type: "separator" },
-    { label: "Quit TinyFlow", click: () => app.quit() },
+    { label: "Quit TinyFlow", click: () => { isQuitting = true; app.quit(); } },
   ]));
+  tray.on("click", () => createHubWindow());
   tray.on("double-click", () => createHubWindow());
 
-  // Open Hub on first launch if English model isn't downloaded yet
+  // Always open the full TinyFlow Desktop app window on launch!
+  createHubWindow();
   const status = getPackStatus();
   if (!status["en-ru-uk.tzf"] || !status["silero_vad.onnx"]) {
-    createHubWindow();
     ensureModelPack("en-ru-uk.tzf");
   }
 });
 
 app.on("before-quit", () => {
+  isQuitting = true;
   try {
     sendHook({ cmd: "quit" });
     hookProc?.kill();

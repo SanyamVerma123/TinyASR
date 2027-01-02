@@ -4,172 +4,836 @@
 <meta charset="utf-8" />
 <title>TinyFlow Desktop</title>
 <style>
+  :root {
+    --bg: #090C12;
+    --sidebar: #0C1018;
+    --surface: #10151F;
+    --surface-2: #151C29;
+    --surface-3: #1C2536;
+    --border: #1F2A3C;
+    --border-glow: #28425B;
+    --cyan: #38BDF8;
+    --indigo: #818CF8;
+    --emerald: #34D399;
+    --amber: #FBBF24;
+    --rose: #FB7185;
+    --text: #F1F5F9;
+    --muted: #94A3B8;
+    --dim: #64748B;
+  }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    background: #0A0D12; color: #F1F5F9;
-    font-family: "Inter", "Segoe UI", system-ui, sans-serif;
-    padding: 20px; font-size: 14px;
+  html, body {
+    width: 100%; height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+    font-size: 13.5px;
+    -webkit-font-smoothing: antialiased;
   }
-  .header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
-  .logo {
-    width: 38px; height: 38px; border-radius: 9999px;
-    background: linear-gradient(135deg, #38BDF8, #818CF8);
-    display: flex; align-items: center; justify-content: center;
+
+  /* Custom Titlebar */
+  .titlebar {
+    height: 40px;
+    background: var(--sidebar);
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center;
+    padding: 0 14px;
+    -webkit-app-region: drag;
+    user-select: none;
+    gap: 10px;
   }
-  h1 { font-size: 19px; font-weight: 700; }
-  .sub { color: #94A3B8; font-size: 12px; }
+  .tb-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 13px; letter-spacing: -0.2px; }
+  .tb-badge {
+    font-size: 10.5px; font-weight: 600;
+    color: var(--cyan); background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    padding: 2px 8px; border-radius: 999px;
+  }
+  .tb-status {
+    margin-left: auto; margin-right: 138px;
+    display: flex; align-items: center; gap: 7px;
+    font-size: 11.5px; color: var(--muted);
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); }
+  .dot.listening { background: var(--cyan); box-shadow: 0 0 8px var(--cyan); }
+  .dot.refining { background: var(--indigo); box-shadow: 0 0 8px var(--indigo); }
+
+  /* Shell */
+  .shell {
+    display: flex;
+    height: calc(100% - 40px);
+    width: 100%;
+  }
+
+  /* Sidebar */
+  .sidebar {
+    width: 224px;
+    flex-shrink: 0;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column;
+    padding: 14px 10px;
+    gap: 4px;
+  }
+  .nav-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    color: var(--muted);
+    font-size: 13px; font-weight: 500;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: background 0.15s, color 0.15s;
+    user-select: none;
+  }
+  .nav-item:hover { background: rgba(255, 255, 255, 0.04); color: var(--text); }
+  .nav-item.active {
+    background: rgba(56, 189, 248, 0.12);
+    color: var(--cyan);
+    border-color: rgba(56, 189, 248, 0.28);
+    font-weight: 600;
+  }
+  .nav-item svg { width: 17px; height: 17px; flex-shrink: 0; }
+  .nav-sep { height: 1px; background: var(--border); margin: 8px 6px; }
+
+  .sidebar-footer {
+    margin-top: auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 11px 12px;
+    font-size: 11.5px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+  .kbd {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--surface-3);
+    border: 1px solid var(--border-glow);
+    color: var(--text);
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+
+  /* Main Content */
+  .main {
+    flex: 1;
+    overflow-y: auto;
+    padding: 24px 28px 36px;
+  }
+  .page { display: none; max-width: 820px; margin: 0 auto; animation: fadeIn 0.18s ease; }
+  .page.active { display: block; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+  .page-head {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    margin-bottom: 20px; gap: 12px; flex-wrap: wrap;
+  }
+  .page-head h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.4px; }
+  .page-head p { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
+
   .card {
-    background: #10151D; border: 1px solid #232E40; border-radius: 16px;
-    padding: 14px; margin-bottom: 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 18px;
+    margin-bottom: 14px;
   }
-  .card h2 { font-size: 13px; color: #38BDF8; margin-bottom: 10px; font-weight: 600; }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
-  button, .chip {
-    background: #161D28; color: #E2E8F0; border: 1px solid #232E40;
-    border-radius: 9999px; padding: 7px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  .card.glow { border-color: var(--border-glow); background: linear-gradient(180deg, #111826, #0F141D); }
+  .card-title { font-size: 13px; font-weight: 600; color: var(--cyan); margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; }
+
+  .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; }
+  .stat {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 14px 16px;
   }
-  button.active, .chip.active { background: #38BDF8; color: #041016; border-color: #38BDF8; }
-  .prog { height: 6px; background: #1E2634; border-radius: 9999px; overflow: hidden; margin-top: 8px; display: none; }
-  .prog > div { height: 100%; background: #38BDF8; width: 0%; transition: width 0.15s; }
-  .hist-item {
-    background: #161D28; border: 1px solid #232E40; border-radius: 12px;
-    padding: 10px 12px; margin-bottom: 8px;
+  .stat-label { font-size: 11.5px; color: var(--dim); margin-bottom: 4px; }
+  .stat-val { font-size: 24px; font-weight: 700; letter-spacing: -0.5px; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    background: var(--surface-2); color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 8px 15px;
+    font-size: 12.5px; font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s;
   }
-  .hist-meta { font-size: 11px; color: #64748B; margin-bottom: 4px; display: flex; justify-content: space-between; }
-  .hist-text { font-size: 13px; line-height: 1.45; }
-  label.toggle { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; cursor: pointer; }
+  .btn:hover { background: var(--surface-3); border-color: var(--border-glow); }
+  .btn.primary {
+    background: var(--cyan); color: #041016; border-color: var(--cyan);
+  }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn.danger { color: var(--rose); }
+  .btn.danger:hover { border-color: rgba(251, 113, 133, 0.5); background: rgba(251, 113, 133, 0.08); }
+  .btn.sm { padding: 5px 11px; font-size: 11.5px; }
+  .btn.active { background: var(--cyan); color: #041016; border-color: var(--cyan); }
+
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+
+  textarea, input[type="text"], input[type="search"] {
+    width: 100%;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 11px 13px;
+    font-size: 13.5px;
+    font-family: inherit;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  textarea:focus, input[type="text"]:focus, input[type="search"]:focus {
+    border-color: var(--cyan);
+  }
+  textarea { resize: vertical; min-height: 110px; line-height: 1.55; }
+
+  /* Toggle Switch */
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 11px 0;
+    border-bottom: 1px solid rgba(31, 42, 60, 0.65);
+  }
+  .toggle-row:last-child { border-bottom: none; padding-bottom: 2px; }
+  .toggle-row .t-title { font-size: 13.5px; font-weight: 500; }
+  .toggle-row .t-sub { font-size: 11.5px; color: var(--dim); margin-top: 2px; }
+  .switch {
+    position: relative; width: 42px; height: 24px; flex-shrink: 0;
+  }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0;
+    background: var(--surface-3); border: 1px solid var(--border);
+    border-radius: 999px; cursor: pointer;
+    transition: 0.2s;
+  }
+  .slider:before {
+    content: ""; position: absolute;
+    height: 16px; width: 16px; left: 3px; top: 3px;
+    background: var(--muted); border-radius: 50%;
+    transition: 0.2s;
+  }
+  .switch input:checked + .slider { background: rgba(56, 189, 248, 0.28); border-color: var(--cyan); }
+  .switch input:checked + .slider:before { transform: translateX(18px); background: var(--cyan); }
+
+  /* Notes */
+  .note {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 14px 16px; margin-bottom: 10px;
+  }
+  .note-meta {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: var(--dim); margin-bottom: 8px;
+  }
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 10.5px; font-weight: 600;
+    padding: 2px 8px; border-radius: 999px;
+    background: rgba(129, 140, 248, 0.14); color: var(--indigo);
+    border: 1px solid rgba(129, 140, 248, 0.28);
+  }
+  .chip.green { background: rgba(52, 211, 153, 0.12); color: var(--emerald); border-color: rgba(52, 211, 153, 0.3); }
+  .chip.cyan { background: rgba(56, 189, 248, 0.12); color: var(--cyan); border-color: rgba(56, 189, 248, 0.3); }
+  .note-text { font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+
+  /* Progress */
+  .prog { height: 7px; background: var(--surface-3); border-radius: 999px; overflow: hidden; margin-top: 10px; display: none; }
+  .prog > div { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--indigo)); width: 0%; transition: width 0.15s; }
+
+  /* Commands grid */
+  .cmd-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  .cmd-item {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px;
+    cursor: pointer; transition: border-color 0.15s;
+  }
+  .cmd-item:hover { border-color: var(--cyan); }
+  .cmd-say { font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .cmd-out { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; color: var(--cyan); }
+
+  /* List rows */
+  .lib-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px 14px; margin-bottom: 8px;
+  }
+  .empty { text-align: center; padding: 32px 16px; color: var(--dim); font-size: 13px; }
+
+  /* Toast */
+  .toast {
+    position: fixed; bottom: 20px; right: 24px;
+    background: var(--surface-3); color: var(--text);
+    border: 1px solid var(--cyan);
+    padding: 9px 15px; border-radius: 10px;
+    font-size: 12.5px; font-weight: 600;
+    opacity: 0; transform: translateY(8px);
+    transition: all 0.2s; pointer-events: none;
+    z-index: 999;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar { width: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #1F2A3C; border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: #2D3D56; }
 </style>
 </head>
 <body>
-  <div class="header">
-    <div class="logo">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#061018" stroke-width="2.2" stroke-linecap="round">
-        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
-        <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-        <line x1="12" x2="12" y1="19" y2="22"/>
-      </svg>
-    </div>
-    <div>
-      <h1>TinyFlow Desktop</h1>
-      <div class="sub">Click any text box &amp; press <b>Alt</b> to speak — types directly at your cursor</div>
-    </div>
-  </div>
 
-  <div class="card">
-    <h2>Language (Telegram TinyASR Offline)</h2>
-    <div class="row" style="justify-content:flex-start">
-      <button id="langEn" onclick="pickLang('en')">English</button>
-      <button id="langHi" onclick="pickLang('hi')">Hindi</button>
-      <button id="dlHi" onclick="download('hi-mr-ur.tzf')">Download Hindi</button>
-    </div>
-    <div class="sub" id="dlStatus" style="margin-top:8px">Checking models…</div>
-    <div class="prog" id="dlProg"><div id="dlBar"></div></div>
+<div class="titlebar">
+  <div class="tb-brand">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+      <circle cx="12" cy="12" r="11" fill="url(#tfGrad)"/>
+      <rect x="9.8" y="6.2" width="4.4" height="7.6" rx="2.2" fill="#061018"/>
+      <path d="M7.5 11.8a4.5 4.5 0 0 0 9 0M12 16.3v2.3" stroke="#061018" stroke-width="1.8" stroke-linecap="round"/>
+      <defs><linearGradient id="tfGrad" x1="0" y1="0" x2="24" y2="24"><stop stop-color="#38BDF8"/><stop offset="1" stop-color="#818CF8"/></linearGradient></defs>
+    </svg>
+    <span>TinyFlow Desktop</span>
+    <span class="tb-badge">TinyASR v10 · Offline</span>
   </div>
-
-  <div class="card">
-    <h2>Writing Style &amp; Behavior</h2>
-    <div class="row" style="justify-content:flex-start; margin-bottom:8px">
-      <button class="styleBtn" data-s="clean" onclick="pickStyle('clean')">Clean</button>
-      <button class="styleBtn" data-s="email" onclick="pickStyle('email')">Email</button>
-      <button class="styleBtn" data-s="bullet" onclick="pickStyle('bullet')">Bullets</button>
-      <button class="styleBtn" data-s="raw" onclick="pickStyle('raw')">Exact</button>
-    </div>
-    <label class="toggle"><span>Auto-grammar correction</span><input type="checkbox" id="chkGrammar" onchange="saveToggles()" /></label>
-    <label class="toggle"><span>Live text as you speak (animated)</span><input type="checkbox" id="chkLive" onchange="saveToggles()" /></label>
-    <label class="toggle"><span>Only show button on active cursor</span><input type="checkbox" id="chkCursor" onchange="saveToggles()" /></label>
+  <div class="tb-status">
+    <span class="dot" id="topDot"></span>
+    <span id="topStatus">Ready offline</span>
   </div>
+</div>
 
-  <div class="card">
-    <h2>Voice Commands Cheat Sheet</h2>
-    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; font-size:12px; color:#CBD5E1; line-height:1.45">
-      <div><b style="color:#E2E8F0">Punctuation</b><br/>"full stop" → <code>.</code><br/>"comma" → <code>,</code><br/>"question mark" → <code>?</code><br/>"exclamation mark" → <code>!</code><br/>"colon / semicolon" → <code>: ;</code></div>
-      <div><b style="color:#E2E8F0">Brackets &amp; Quotes</b><br/>"in bracket note" → <code>(note)</code><br/>"open…close square bracket" → <code>[…]</code><br/>"open…close curly bracket" → <code>{…}</code><br/>"in quotes hello" → <code>"hello"</code></div>
-      <div style="grid-column:span 2; border-top:1px solid #1E2634; padding-top:6px"><b style="color:#E2E8F0">Emails &amp; Symbols:</b> "john dot doe at gmail dot com" → <code>john.doe@gmail.com</code> · "50 percent" → <code>50%</code> · "500 rupees" → <code>₹500</code> · "new line / new paragraph"</div>
+<div class="shell">
+  <!-- SIDEBAR -->
+  <aside class="sidebar">
+    <div class="nav-item active" data-tab="home" onclick="nav('home')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+      Home
     </div>
-  </div>
-
-  <div class="card">
-    <div class="row" style="margin-bottom:8px">
-      <h2 style="margin:0">Recent Notes</h2>
-      <button onclick="clearHist()" style="padding:4px 10px; font-size:11px">Clear</button>
+    <div class="nav-item" data-tab="notes" onclick="nav('notes')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+      Notes &amp; History
     </div>
-    <div id="hist"></div>
-  </div>
+    <div class="nav-item" data-tab="library" onclick="nav('library')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+      Words &amp; Shortcuts
+    </div>
+    <div class="nav-item" data-tab="commands" onclick="nav('commands')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+      Voice Commands
+    </div>
+    <div class="nav-sep"></div>
+    <div class="nav-item" data-tab="languages" onclick="nav('languages')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+      Languages
+    </div>
+    <div class="nav-item" data-tab="settings" onclick="nav('settings')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      Settings
+    </div>
 
+    <div class="sidebar-footer">
+      <div style="color:var(--text); font-weight:600; margin-bottom:4px;">Quick Dictation</div>
+      Click any text box and tap <span class="kbd">Alt</span> to start/stop speaking. Closing this window keeps TinyFlow active in your tray.
+    </div>
+  </aside>
+
+  <!-- MAIN AREA -->
+  <main class="main">
+
+    <!-- HOME -->
+    <section class="page active" id="page-home">
+      <div class="page-head">
+        <div>
+          <h1>Welcome to TinyFlow</h1>
+          <p>Private, offline voice typing anywhere on Windows — zero clipboard copy-paste.</p>
+        </div>
+        <button class="btn primary" id="heroMicBtn" onclick="triggerMic()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+          <span id="heroMicLabel">Start Dictation (Alt)</span>
+        </button>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat"><div class="stat-label">Words Dictated</div><div class="stat-val" style="color:var(--cyan)" id="statWords">0</div></div>
+        <div class="stat"><div class="stat-label">Notes Saved</div><div class="stat-val" style="color:var(--indigo)" id="statNotes">0</div></div>
+        <div class="stat"><div class="stat-label">Est. Time Saved</div><div class="stat-val" style="color:var(--emerald)" id="statTime">0 min</div></div>
+      </div>
+
+      <div class="card glow">
+        <div class="card-title">
+          <span>Live Dictation Playground</span>
+          <div class="row">
+            <button class="btn sm styleBtn" data-s="clean" onclick="pickStyle('clean')">Clean</button>
+            <button class="btn sm styleBtn" data-s="email" onclick="pickStyle('email')">Email</button>
+            <button class="btn sm styleBtn" data-s="bullet" onclick="pickStyle('bullet')">Bullets</button>
+            <button class="btn sm styleBtn" data-s="raw" onclick="pickStyle('raw')">Exact</button>
+          </div>
+        </div>
+        <textarea id="playground" placeholder="Click right here and tap Alt to try Dictation Dune grain flight + live typing…&#10;Try saying: &quot;meeting at 5 pm in bracket office full stop&quot; or &quot;john dot doe at gmail dot com&quot;"></textarea>
+        <div class="row-between" style="margin-top:10px;">
+          <span style="font-size:11.5px; color:var(--dim);">Types straight into your cursor using native Win32 Unicode SendInput.</span>
+          <div class="row">
+            <button class="btn sm" onclick="copyText(document.getElementById('playground').value)">Copy</button>
+            <button class="btn sm" onclick="document.getElementById('playground').value=''">Clear</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Recent Dictations</span>
+          <button class="btn sm" onclick="nav('notes')">View All</button>
+        </div>
+        <div id="homeRecent"></div>
+      </div>
+    </section>
+
+    <!-- NOTES -->
+    <section class="page" id="page-notes">
+      <div class="page-head">
+        <div>
+          <h1>Notes &amp; History</h1>
+          <p>Search, compare raw vs refined transcripts, copy, or export your notes.</p>
+        </div>
+        <div class="row">
+          <button class="btn sm" onclick="exportNotes('md')">Export .md</button>
+          <button class="btn sm" onclick="exportNotes('txt')">Export .txt</button>
+          <button class="btn sm danger" onclick="clearHist()">Clear All</button>
+        </div>
+      </div>
+      <div style="margin-bottom:14px;">
+        <input type="search" id="noteSearch" placeholder="Search notes…" oninput="renderAllNotes()" />
+      </div>
+      <div id="notesList"></div>
+    </section>
+
+    <!-- WORDS & SHORTCUTS -->
+    <section class="page" id="page-library">
+      <div class="page-head">
+        <div>
+          <h1>Words &amp; Shortcuts</h1>
+          <p>Teach TinyFlow custom spellings or expand short spoken phrases everywhere.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>Custom Dictionary (Auto-Spelling Fix)</span></div>
+        <div class="row" style="margin-bottom:12px;">
+          <input type="text" id="wordHint" placeholder="Misheard as (e.g. sayyam)" style="flex:1; min-width:160px;" />
+          <input type="text" id="wordTerm" placeholder="Replace with (e.g. Sanyam)" style="flex:1; min-width:160px;" />
+          <button class="btn primary sm" onclick="addWord()">Add Word</button>
+        </div>
+        <div id="wordsList"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>Voice Shortcuts (Phrase Expansion)</span></div>
+        <div class="row" style="margin-bottom:12px;">
+          <input type="text" id="snipTrigger" placeholder="Say this (e.g. my email)" style="flex:1; min-width:160px;" />
+          <input type="text" id="snipExpand" placeholder="Insert this (e.g. sanyam@gmail.com)" style="flex:2; min-width:220px;" />
+          <button class="btn primary sm" onclick="addSnippet()">Add Shortcut</button>
+        </div>
+        <div id="snippetsList"></div>
+      </div>
+    </section>
+
+    <!-- VOICE COMMANDS -->
+    <section class="page" id="page-commands">
+      <div class="page-head">
+        <div>
+          <h1>Voice Commands</h1>
+          <p>Click any command below to test it live with TinyFlow's refiner.</p>
+        </div>
+      </div>
+
+      <div class="card glow">
+        <div class="card-title"><span>Interactive Refiner Tester</span></div>
+        <input type="text" id="cmdInput" placeholder="Type a spoken phrase (e.g. hello comma john dot doe at gmail dot com full stop)" oninput="updateCmdPreview()" />
+        <div style="margin-top:10px; padding:12px 14px; border-radius:12px; background:var(--bg); border:1px solid var(--border); min-height:42px; font-size:14px; color:var(--emerald);" id="cmdPreview">—</div>
+      </div>
+
+      <div class="cmd-grid" id="cmdGrid"></div>
+    </section>
+
+    <!-- LANGUAGES -->
+    <section class="page" id="page-languages">
+      <div class="page-head">
+        <div>
+          <h1>Offline Languages</h1>
+          <p>Official Telegram TinyASR v10 models stored privately on your PC.</p>
+        </div>
+        <button class="btn sm" onclick="window.tinyflow.openModelsFolder()">Open Models Folder</button>
+      </div>
+
+      <div class="card" id="dlCard" style="display:none; border-color:var(--cyan);">
+        <div class="row-between"><strong id="dlStatus" style="color:var(--cyan);">Downloading…</strong><span id="dlPct" style="font-size:12px; color:var(--muted);">0%</span></div>
+        <div class="prog" id="dlProg" style="display:block;"><div id="dlBar"></div></div>
+      </div>
+
+      <div id="langCards"></div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section class="page" id="page-settings">
+      <div class="page-head">
+        <div>
+          <h1>Settings</h1>
+          <p>Customize live typing, animations, floating button behavior, and startup.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>Writing &amp; Animation</span></div>
+        <div class="toggle-row">
+          <div><div class="t-title">Auto-grammar correction</div><div class="t-sub">Fixes contractions, articles, subject-verb agreement &amp; brand casing</div></div>
+          <label class="switch"><input type="checkbox" id="chkGrammar" onchange="saveToggles()" /><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <div><div class="t-title">Live text as you speak (animated)</div><div class="t-sub">Streams words directly to your cursor with overlapping Dictation Dune grain flights while speaking</div></div>
+          <label class="switch"><input type="checkbox" id="chkLive" onchange="saveToggles()" /><span class="slider"></span></label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>Floating Button &amp; Startup</span></div>
+        <div class="toggle-row">
+          <div><div class="t-title">Only show floating button on active cursor</div><div class="t-sub">Automatically hides when you're not typing in a text field</div></div>
+          <label class="switch"><input type="checkbox" id="chkCursor" onchange="saveToggles()" /><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <div><div class="t-title">Floating button edge</div><div class="t-sub">Or drag the pill directly to either side at any height</div></div>
+          <div class="row">
+            <button class="btn sm" id="dockLeft" onclick="setDock('left')">Left</button>
+            <button class="btn sm" id="dockRight" onclick="setDock('right')">Right</button>
+          </div>
+        </div>
+        <div class="toggle-row">
+          <div><div class="t-title">Launch at Windows startup</div><div class="t-sub">Starts TinyFlow quietly in your system tray when you sign in</div></div>
+          <label class="switch"><input type="checkbox" id="chkAutoStart" onchange="saveAutostart()" /><span class="slider"></span></label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>Audio &amp; Engine</span></div>
+        <div style="font-size:12.5px; color:var(--muted); line-height:1.65;">
+          <div><strong style="color:var(--text);">Engine:</strong> Telegram TinyASR v10 (WASM Relaxed SIMD, Beam Width 4)</div>
+          <div><strong style="color:var(--text);">Audio Pipeline:</strong> Linear 80 Hz High-Pass Filter · Anti-Aliased 16 kHz Downsample · 220 ms Tail Drain</div>
+          <div><strong style="color:var(--text);">Insertion:</strong> Direct Win32 <code style="color:var(--cyan);">SendInput(KEYEVENTF_UNICODE)</code> · Zero Clipboard Usage</div>
+          <div><strong style="color:var(--text);">Hotkey:</strong> Clean <span class="kbd">Alt</span> tap (ignores <span class="kbd">Alt+Tab</span> / <span class="kbd">Alt+F4</span>)</div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<div class="toast" id="toast">Copied!</div>
+
+<script src="refiner.js"></script>
 <script>
 let cfg = {};
-async function refresh() {
+let hist = [];
+let lib = { words: [], snippets: [] };
+let modelStatus = {};
+let showRawIds = new Set();
+
+const COMMAND_EXAMPLES = [
+  { label: "Punctuation", say: "hello comma how are you question mark" },
+  { label: "Exclamation", say: "this is awesome exclamation mark" },
+  { label: "Brackets", say: "meeting at 5 pm in bracket office full stop" },
+  { label: "Square Brackets", say: "open square bracket todo close square bracket fix bug" },
+  { label: "Curly Braces", say: "open curly bracket key colon value close curly bracket" },
+  { label: "Quotes", say: "he said open quote I will be there close quote exclamation" },
+  { label: "Email ID", say: "my email is sanyam verma one two three at the rate gmail dot com" },
+  { label: "Work Email", say: "support underscore team at company dot co dot in" },
+  { label: "URL Path", say: "visit github dot com slash sanyam" },
+  { label: "Currencies", say: "two hundred ten yen and 500 rupees and 150 dollars" },
+  { label: "Percentage & Tag", say: "I got 95 percent hashtag tinyflow" },
+  { label: "Line Breaks", say: "line one new line line two new paragraph para two" },
+];
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  setTimeout(() => el.classList.remove("show"), 1900);
+}
+
+function esc(s) {
+  return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function nav(tab) {
+  document.querySelectorAll(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.tab === tab));
+  document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + tab));
+}
+
+function triggerMic() {
+  window.tinyflow.triggerDictation();
+}
+
+function copyText(t) {
+  if (!t) return;
+  navigator.clipboard.writeText(t).then(() => toast("Copied to clipboard"));
+}
+
+async function refreshAll() {
   cfg = await window.tinyflow.getConfig();
-  document.getElementById("langEn").className = cfg.lang === "en" ? "active" : "";
-  document.getElementById("langHi").className = cfg.lang === "hi" ? "active" : "";
-  document.querySelectorAll(".styleBtn").forEach((b) => {
-    b.className = "styleBtn" + (b.dataset.s === cfg.style ? " active" : "");
-  });
+  hist = (await window.tinyflow.getHistory()) || [];
+  lib = (await window.tinyflow.getLibrary()) || { words: [], snippets: [] };
+  modelStatus = (await window.tinyflow.getModelStatus()) || {};
+  const autoStart = await window.tinyflow.getAutostart();
+
   document.getElementById("chkGrammar").checked = !!cfg.autoGrammar;
   document.getElementById("chkLive").checked = !!cfg.liveAnimatedInsert;
   document.getElementById("chkCursor").checked = !!cfg.onlyShowOnCursor;
+  document.getElementById("chkAutoStart").checked = !!autoStart;
+  document.getElementById("dockLeft").className = "btn sm" + (cfg.dockSide === "left" ? " active" : "");
+  document.getElementById("dockRight").className = "btn sm" + (cfg.dockSide === "right" ? " active" : "");
+  document.querySelectorAll(".styleBtn").forEach((b) => {
+    b.className = "btn sm styleBtn" + (b.dataset.s === cfg.style ? " active" : "");
+  });
 
-  const st = await window.tinyflow.getModelStatus();
-  const enReady = st["en-ru-uk.tzf"] && st["silero_vad.onnx"];
-  const hiReady = st["hi-mr-ur.tzf"] && st["silero_vad.onnx"];
-  document.getElementById("dlHi").style.display = hiReady ? "none" : "inline-block";
-  document.getElementById("dlStatus").textContent =
-    enReady ? "English ready offline ✓" + (hiReady ? " · Hindi ready offline ✓" : "") : "Downloading English model…";
-  renderHistory(await window.tinyflow.getHistory());
+  renderStats();
+  renderRecent();
+  renderAllNotes();
+  renderLibrary();
+  renderLanguages();
 }
 
-function renderHistory(items) {
-  const el = document.getElementById("hist");
-  if (!items || !items.length) {
-    el.innerHTML = `<div class="sub">Your spoken notes will appear here.</div>`;
+function renderStats() {
+  const words = hist.reduce((sum, h) => sum + ((h.text || "").trim().split(/\s+/).filter(Boolean).length), 0);
+  const mins = Math.max(0, Math.round(words / 45)); // ~45 wpm typing vs speaking
+  document.getElementById("statWords").textContent = words.toLocaleString();
+  document.getElementById("statNotes").textContent = hist.length.toLocaleString();
+  document.getElementById("statTime").textContent = mins + " min";
+}
+
+function noteCardHtml(h) {
+  const hasDiff = h.rawText && h.rawText.trim() !== h.text.trim();
+  const isRaw = showRawIds.has(h.id);
+  const body = isRaw ? h.rawText : h.text;
+  return `
+    <div class="note">
+      <div class="note-meta">
+        <div class="row">
+          <span class="chip cyan">${esc((h.lang || "en").toUpperCase())}</span>
+          <span class="chip">${esc(h.style || "clean")}</span>
+          <span>${new Date(h.at).toLocaleString()}</span>
+          ${hasDiff ? `<button class="btn sm" style="padding:2px 8px;font-size:10px;" onclick="toggleRaw(${h.id})">${isRaw ? "Refined" : "Raw"}</button>` : ""}
+        </div>
+        <div class="row">
+          <button class="btn sm" onclick='copyText(${JSON.stringify(h.text || "")})'>Copy</button>
+          <button class="btn sm danger" onclick="delNote(${h.id})">Delete</button>
+        </div>
+      </div>
+      <div class="note-text" style="${isRaw ? "color:var(--muted)" : ""}">${esc(body)}</div>
+    </div>
+  `;
+}
+
+function renderRecent() {
+  const el = document.getElementById("homeRecent");
+  if (!hist.length) {
+    el.innerHTML = `<div class="empty">Your spoken notes will appear here as soon as you dictate.</div>`;
     return;
   }
-  el.innerHTML = items.slice(0, 12).map((h) => `
-    <div class="hist-item">
-      <div class="hist-meta"><span>${h.lang.toUpperCase()} · ${h.style}</span><span>${new Date(h.at).toLocaleTimeString()}</span></div>
-      <div class="hist-text">${h.text.replace(/</g, "&lt;")}</div>
-    </div>
-  `).join("");
+  el.innerHTML = hist.slice(0, 4).map(noteCardHtml).join("");
 }
 
-async function pickLang(l) {
-  await window.tinyflow.setConfig({ lang: l });
-  refresh();
+function renderAllNotes() {
+  const q = (document.getElementById("noteSearch").value || "").trim().toLowerCase();
+  const list = q ? hist.filter((h) => (h.text || "").toLowerCase().includes(q) || (h.rawText || "").toLowerCase().includes(q)) : hist;
+  const el = document.getElementById("notesList");
+  if (!list.length) {
+    el.innerHTML = `<div class="card empty">${q ? "No matching notes." : "No notes saved yet."}</div>`;
+    return;
+  }
+  el.innerHTML = list.map(noteCardHtml).join("");
 }
-async function pickStyle(s) {
-  await window.tinyflow.setConfig({ style: s });
-  refresh();
+
+function toggleRaw(id) {
+  if (showRawIds.has(id)) showRawIds.delete(id); else showRawIds.add(id);
+  renderRecent(); renderAllNotes();
 }
+
+async function delNote(id) {
+  hist = await window.tinyflow.deleteNote(id);
+  renderStats(); renderRecent(); renderAllNotes();
+  toast("Note deleted");
+}
+
+async function clearHist() {
+  hist = await window.tinyflow.clearHistory();
+  renderStats(); renderRecent(); renderAllNotes();
+  toast("History cleared");
+}
+
+async function exportNotes(fmt) {
+  const res = await window.tinyflow.exportHistory(fmt);
+  if (res && res.ok) toast("Exported notes!");
+}
+
+function renderLibrary() {
+  const wEl = document.getElementById("wordsList");
+  wEl.innerHTML = lib.words.length
+    ? lib.words.map((w, i) => `
+      <div class="lib-row">
+        <div><strong>${esc(w.term)}</strong> <span style="color:var(--dim);font-size:12px;">← fixes "${esc(w.hint)}"</span></div>
+        <button class="btn sm danger" onclick="removeWord(${i})">Remove</button>
+      </div>
+    `).join("")
+    : `<div class="empty" style="padding:14px;">No custom words yet. Add names or terms TinyASR should always spell your way.</div>`;
+
+  const sEl = document.getElementById("snippetsList");
+  sEl.innerHTML = lib.snippets.length
+    ? lib.snippets.map((s, i) => `
+      <div class="lib-row">
+        <div><span class="chip">"${esc(s.trigger)}"</span> → <span>${esc(s.expansion)}</span></div>
+        <button class="btn sm danger" onclick="removeSnippet(${i})">Remove</button>
+      </div>
+    `).join("")
+    : `<div class="empty" style="padding:14px;">No shortcuts yet. Say a short phrase to expand it into full text.</div>`;
+}
+
+async function addWord() {
+  const hint = document.getElementById("wordHint").value.trim();
+  const term = document.getElementById("wordTerm").value.trim();
+  if (!hint || !term) return;
+  lib.words.push({ hint, term });
+  lib = await window.tinyflow.saveLibrary(lib);
+  document.getElementById("wordHint").value = "";
+  document.getElementById("wordTerm").value = "";
+  renderLibrary();
+  toast("Word saved");
+}
+async function removeWord(i) {
+  lib.words.splice(i, 1);
+  lib = await window.tinyflow.saveLibrary(lib);
+  renderLibrary();
+}
+async function addSnippet() {
+  const trigger = document.getElementById("snipTrigger").value.trim();
+  const expansion = document.getElementById("snipExpand").value.trim();
+  if (!trigger || !expansion) return;
+  lib.snippets.push({ trigger, expansion });
+  lib = await window.tinyflow.saveLibrary(lib);
+  document.getElementById("snipTrigger").value = "";
+  document.getElementById("snipExpand").value = "";
+  renderLibrary();
+  toast("Shortcut saved");
+}
+async function removeSnippet(i) {
+  lib.snippets.splice(i, 1);
+  lib = await window.tinyflow.saveLibrary(lib);
+  renderLibrary();
+}
+
+function renderCommands() {
+  const grid = document.getElementById("cmdGrid");
+  grid.innerHTML = COMMAND_EXAMPLES.map((c) => {
+    const out = window.TinyFlowRefiner.refine(c.say, "clean", true);
+    return `
+      <div class="cmd-item" onclick='tryCmd(${JSON.stringify(c.say)})'>
+        <div class="row-between" style="margin-bottom:5px;"><span class="chip cyan">${esc(c.label)}</span><span style="font-size:10.5px;color:var(--dim);">Click to try</span></div>
+        <div class="cmd-say">"${esc(c.say)}"</div>
+        <div class="cmd-out">→ ${esc(out)}</div>
+      </div>
+    `;
+  }).join("");
+}
+
+function tryCmd(phrase) {
+  document.getElementById("cmdInput").value = phrase;
+  updateCmdPreview();
+}
+function updateCmdPreview() {
+  const v = document.getElementById("cmdInput").value;
+  document.getElementById("cmdPreview").textContent = v.trim() ? window.TinyFlowRefiner.refine(v, "clean", true) : "—";
+}
+
+function renderLanguages() {
+  const packs = [
+    { key: "en-ru-uk.tzf", title: "English (+ Russian, Ukrainian)", size: "~33 MB", langs: [{ code: "en", name: "English" }, { code: "ru", name: "Russian" }, { code: "uk", name: "Ukrainian" }] },
+    { key: "hi-mr-ur.tzf", title: "Hindi (+ Marathi, Urdu)", size: "~32 MB", langs: [{ code: "hi", name: "Hindi" }, { code: "mr", name: "Marathi" }, { code: "ur", name: "Urdu" }] },
+  ];
+  const vadReady = !!modelStatus["silero_vad.onnx"];
+  document.getElementById("langCards").innerHTML = packs.map((p) => {
+    const ready = vadReady && !!modelStatus[p.key];
+    return `
+      <div class="card">
+        <div class="row-between" style="margin-bottom:10px;">
+          <div>
+            <div style="font-size:15px;font-weight:700;">${esc(p.title)}</div>
+            <div style="font-size:12px;color:var(--dim);margin-top:2px;">${ready ? "Ready offline" : p.size + " download"} · <code>${p.key}</code></div>
+          </div>
+          <div class="row">
+            ${ready ? `<span class="chip green">Installed</span><button class="btn sm danger" onclick="delModel('${p.key}')">Remove</button>` : `<button class="btn primary sm" onclick="download('${p.key}')">Download</button>`}
+          </div>
+        </div>
+        ${ready ? `<div class="row">${p.langs.map((l) => `<button class="btn sm ${cfg.lang === l.code ? "active" : ""}" onclick="pickLang('${l.code}')">${l.name}</button>`).join("")}</div>` : ""}
+      </div>
+    `;
+  }).join("");
+}
+
+async function pickLang(l) { await window.tinyflow.setConfig({ lang: l }); refreshAll(); toast("Language set to " + l.toUpperCase()); }
+async function pickStyle(s) { await window.tinyflow.setConfig({ style: s }); refreshAll(); }
+async function setDock(side) { await window.tinyflow.setConfig({ dockSide: side }); refreshAll(); }
 async function saveToggles() {
   await window.tinyflow.setConfig({
     autoGrammar: document.getElementById("chkGrammar").checked,
     liveAnimatedInsert: document.getElementById("chkLive").checked,
     onlyShowOnCursor: document.getElementById("chkCursor").checked,
   });
+  toast("Settings saved");
+}
+async function saveAutostart() {
+  await window.tinyflow.setAutostart(document.getElementById("chkAutoStart").checked);
+  toast("Startup preference updated");
 }
 async function download(pack) {
-  document.getElementById("dlProg").style.display = "block";
+  document.getElementById("dlCard").style.display = "block";
   await window.tinyflow.downloadPack(pack);
 }
-async function clearHist() {
-  renderHistory(await window.tinyflow.clearHistory());
+async function delModel(file) {
+  await window.tinyflow.deleteModel(file);
+  refreshAll();
+  toast("Model removed");
 }
 
+// IPC listeners
+window.tinyflow.onConfigChanged(() => refreshAll());
+window.tinyflow.onHistoryUpdated((h) => { hist = h || []; renderStats(); renderRecent(); renderAllNotes(); });
+window.tinyflow.onPillStateChanged((st) => {
+  const dot = document.getElementById("topDot");
+  const txt = document.getElementById("topStatus");
+  const lbl = document.getElementById("heroMicLabel");
+  dot.className = "dot" + (st === "listening" ? " listening" : st === "refining" ? " refining" : "");
+  if (st === "listening") { txt.textContent = "Listening…"; lbl.textContent = "Stop Dictation (Alt)"; }
+  else if (st === "refining") { txt.textContent = "Refining…"; lbl.textContent = "Refining…"; }
+  else { txt.textContent = "Ready offline"; lbl.textContent = "Start Dictation (Alt)"; }
+});
 window.tinyflow.onDownloadProgress((d) => {
-  document.getElementById("dlProg").style.display = "block";
-  document.getElementById("dlBar").style.width = Math.round(d.progress * 100) + "%";
-  document.getElementById("dlStatus").textContent = `Downloading ${d.file} · ${Math.round(d.progress * 100)}%`;
+  document.getElementById("dlCard").style.display = "block";
+  const pct = Math.round(d.progress * 100);
+  document.getElementById("dlBar").style.width = pct + "%";
+  document.getElementById("dlPct").textContent = pct + "%";
+  document.getElementById("dlStatus").textContent = `Downloading ${d.file}…`;
 });
 window.tinyflow.onDownloadDone(() => {
-  document.getElementById("dlProg").style.display = "none";
-  refresh();
+  document.getElementById("dlCard").style.display = "none";
+  refreshAll();
+  toast("Language ready offline!");
 });
 window.tinyflow.onDownloadError((e) => {
   document.getElementById("dlStatus").textContent = "Download error: " + e.message;
 });
-window.tinyflow.onHistoryUpdated(renderHistory);
 
-refresh();
+renderCommands();
+refreshAll();
 </script>
 </body>
 </html>

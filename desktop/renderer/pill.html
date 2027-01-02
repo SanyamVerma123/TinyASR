@@ -272,8 +272,24 @@ let timerInterval = null;
 let animRaf = null;
 let liveAmp = 0;
 let config = { lang: "en", style: "clean", autoGrammar: true, liveAnimatedInsert: false };
+let library = { words: [], snippets: [] };
 let liveStreamedWords = 0;
 const enhancer = new window.TinyFlowVoiceEnhancer(16000);
+
+function applyLibrary(text) {
+  let out = text || "";
+  for (const s of library.snippets || []) {
+    if (!s || !s.trigger || !s.expansion) continue;
+    const esc = s.trigger.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`\\b${esc}\\b`, "gi"), s.expansion);
+  }
+  for (const w of library.words || []) {
+    if (!w || !w.term || !w.hint) continue;
+    const esc = w.hint.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`\\b${esc}\\b`, "gi"), w.term);
+  }
+  return out;
+}
 
 function tickAnim(now) {
   if (state !== "listening" && state !== "refining") return;
@@ -505,7 +521,7 @@ async function stopAndRefine() {
   }
 
   const raw = (joinWords(committed) || partial).trim();
-  const refined = window.TinyFlowRefiner.refine(raw, config.style, config.autoGrammar);
+  const refined = applyLibrary(window.TinyFlowRefiner.refine(raw, config.style, config.autoGrammar));
   window.tinyflow.log("stop raw='" + raw + "' refined='" + refined + "' streamed=" + liveStreamedWords);
 
   if (refined) {
@@ -534,7 +550,9 @@ async function toggleDictation() {
 
 (async () => {
   config = await window.tinyflow.getConfig();
+  library = (await window.tinyflow.getLibrary()) || { words: [], snippets: [] };
   window.tinyflow.onConfigChanged((c) => { config = c; });
+  window.tinyflow.onLibraryUpdated((l) => { library = l || { words: [], snippets: [] }; });
   window.tinyflow.onHotkeyToggle(() => toggleDictation());
   window.tinyflow.onModelsUpdated(() => { loadedPacks.clear(); });
   setTimeout(() => ensurePackLoaded(config.lang).catch((e) => window.tinyflow.log("prewarm err: " + e)), 450);
