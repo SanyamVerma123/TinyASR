@@ -100,10 +100,60 @@ class TinyFlowAccessibilityService : AccessibilityService() {
         CursorBridge.updateStates(cursorActive = false, sensitive = false, imeTop = -1, bounds = null, caret = null)
     }
 
+    private val COMMON_PLACEHOLDERS = setOf(
+        "message", "type a message", "send a message", "write a message",
+        "text message", "chat message", "reply", "add a reply",
+        "search", "search here", "search or type web address", "search or type url",
+        "ask meta ai or search", "ask anything", "ask me anything",
+        "add a comment", "write a comment", "comment", "add a caption", "write a caption",
+        "compose email", "subject", "to", "cc", "bcc",
+        "title", "note", "take a note", "write a note", "start typing",
+        "type here", "enter text", "enter your message", "write something",
+        "what's on your mind", "whats on your mind", "what's happening",
+        "send a chat", "chat", "say something", "post your reply", "describe your issue",
+    )
+
+    private fun normalizeHint(s: String?): String = (s ?: "")
+        .trim()
+        .lowercase()
+        .replace('…', ' ')
+        .replace(Regex("[.!?]+$"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+    private fun isLikelyPlaceholder(focused: AccessibilityNodeInfo, existing: String): Boolean {
+        if (existing.isBlank()) return true
+        if (focused.isShowingHintText) return true
+
+        val normExisting = normalizeHint(existing)
+        val normHint = normalizeHint(focused.hintText?.toString())
+        if (normHint.isNotEmpty() && normExisting == normHint && focused.textSelectionStart <= 0) {
+            return true
+        }
+
+        // Many apps (WhatsApp, Telegram, search bars) mirror placeholder into contentDescription
+        val normDesc = normalizeHint(focused.contentDescription?.toString())
+        if (normDesc.isNotEmpty() && normExisting == normDesc && focused.textSelectionStart <= 0) {
+            return true
+        }
+
+        // If cursor is at start (0 or -1) and text matches a universal app placeholder, treat as empty!
+        if (focused.textSelectionStart <= 0 && focused.textSelectionEnd <= 0) {
+            if (normExisting in COMMON_PLACEHOLDERS) return true
+            if (normExisting.startsWith("search ") || normExisting.startsWith("type ") ||
+                normExisting.startsWith("enter ") || normExisting.startsWith("write ") ||
+                normExisting.startsWith("add a ")
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun extractCaretScreenPoint(focused: AccessibilityNodeInfo, bounds: Rect?): PointF? {
         val d = resources.displayMetrics.density
         val existing = focused.text?.toString().orEmpty()
-        val isHint = focused.isShowingHintText || (focused.hintText?.toString()?.equals(existing) == true)
+        val isHint = isLikelyPlaceholder(focused, existing)
 
         if (!isHint && existing.isNotEmpty()) {
             val rawSel = focused.textSelectionStart
@@ -198,8 +248,7 @@ class TinyFlowAccessibilityService : AccessibilityService() {
         }
 
         val existing = focused.text?.toString().orEmpty()
-        val isHintOnly = focused.isShowingHintText ||
-            (focused.hintText?.toString()?.equals(existing) == true)
+        val isHintOnly = isLikelyPlaceholder(focused, existing)
         val rawStart = focused.textSelectionStart
         val rawEnd = focused.textSelectionEnd
         val selStart = if (isHintOnly) 0 else if (rawStart in 0..existing.length) rawStart else existing.length
