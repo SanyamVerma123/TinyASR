@@ -1,26 +1,23 @@
 package com.tinyflow.app.asr
 
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
-import kotlin.math.tanh
 
 /**
- * Zero-dependency real-time DSP Voice Enhancer & Noise Remover.
- * Runs in parallel on the high-priority audio capture thread right before TinyASR:
- * 1. 80 Hz high-pass IIR filter (fan hum, AC rumble, wind, desk bumps).
- * 2. Adaptive noise-floor estimator + soft-knee noise gate (attenuates hiss without clipping words).
- * 3. Gentle Automatic Gain Control (AGC) + soft tanh limiter for crisp, consistent speech levels.
+ * Transparent, ASR-safe real-time DSP Voice Enhancer.
+ * Preserves clean linear speech for Silero VAD + TinyASR:
+ * 1. Gentle 80 Hz 1st-order high-pass IIR filter (fan hum, AC rumble, desk bumps).
+ * 2. Zero nonlinear tanh distortion and zero consonant-eating noise gate.
+ * 3. Mild linear makeup gain only when the mic signal is very quiet (peak-safe).
  */
 class VoiceEnhancer(sampleRate: Int = 16000) {
     private val hpAlpha: Float
     private var prevIn = 0f
     private var prevOut = 0f
-
-    private var noiseFloor = 0.008f
-    private var gateGain = 1.0f
-    private var agcGain = 1.6f
+    private var rmsSmooth = 0.02f
 
     init {
         val rc = 1.0 / (2.0 * PI * 80.0)
@@ -31,12 +28,10 @@ class VoiceEnhancer(sampleRate: Int = 16000) {
     fun reset() {
         prevIn = 0f
         prevOut = 0f
-        noiseFloor = 0.008f
-        gateGain = 1.0f
-        agcGain = 1.6f
+        rmsSmooth = 0.02f
     }
 
-    /** Enhances chunk in-place and returns normalized live speech level [0..1]. */
+    /** Filters chunk in-place (linear, distortion-free) and returns normalized level [0..1]. */
     fun processInPlace(pcm: FloatArray, length: Int): Float {
         if (length <= 0) return 0f
         val a = hpAlpha
@@ -44,6 +39,7 @@ class VoiceEnhancer(sampleRate: Int = 16000) {
         var pOut = prevOut
 
         var sumSq = 0.0
+        var peak = 0f
         for (i in 0 until length) {
             val x = pcm[i]
             val y = a * (pOut + x - pIn)
@@ -51,37 +47,27 @@ class VoiceEnhancer(sampleRate: Int = 16000) {
             pOut = y
             pcm[i] = y
             sumSq += (y * y)
+            val ay = abs(y)
+            if (ay > peak) peak = ay
         }
         prevIn = pIn
         prevOut = pOut
 
         val rms = sqrt(sumSq / length).toFloat()
+        rmsSmooth = rmsSmooth * 0.92f + rms * 0.08f
 
-        // Adaptive noise floor tracking
-        noiseFloor = if (rms < noiseFloor * 1.6f) {
-            noiseFloor * 0.90f + rms * 0.10f
-        } else {
-            min(0.045f, noiseFloor * 0.996f + rms * 0.004f)
+        var gain = 1.0f
+        if (rmsSmooth in 0.002f..0.05f) {
+            gain = min(1.8f, 0.055f / rmsSmooth)
+            if (peak * gain > 0.95f) gain = 0.95f / max(0.001f, peak)
         }
 
-        val thresh = max(0.009f, noiseFloor * 1.85f)
-        val ratio = (rms / thresh).coerceIn(0f, 1f)
-        val targetGate = if (rms >= thresh) 1.0f else max(0.22f, ratio * ratio)
-        val gateSmooth = if (targetGate > gateGain) 0.55f else 0.16f
-        gateGain += (targetGate - gateGain) * gateSmooth
-
-        if (rms > thresh * 1.25f) {
-            val desired = (0.11f / max(0.015f, rms)).coerceIn(0.95f, 3.8f)
-            agcGain += (desired - agcGain) * 0.08f
+        if (gain != 1.0f) {
+            for (i in 0 until length) {
+                pcm[i] = (pcm[i] * gain).coerceIn(-0.98f, 0.98f)
+            }
         }
 
-        val totalGain = gateGain * agcGain
-        var outSq = 0.0
-        for (i in 0 until length) {
-            val v = (tanh((pcm[i] * totalGain * 1.15f).toDouble()) * 0.94).toFloat()
-            pcm[i] = v
-            outSq += (v * v)
-        }
-        return (sqrt(outSq / length).toFloat() * 5.2f).coerceIn(0f, 1f)
+        return (rms * 8.5f).coerceIn(0f, 1f)
     }
 }

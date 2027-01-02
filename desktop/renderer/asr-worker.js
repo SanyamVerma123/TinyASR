@@ -6,7 +6,7 @@ let S = 0;
 let M = 0;
 let vad = null;
 let para = null;
-const BEAM = 1; // fast real-time desktop decoding (full-context re-decodes happen continuously on pauses)
+const BEAM = 4; // high-accuracy beam search for crisp punctuation, brackets, emails & consonant clarity
 
 const mem = () => new Uint8Array(MEM.buffer);
 function str(p) {

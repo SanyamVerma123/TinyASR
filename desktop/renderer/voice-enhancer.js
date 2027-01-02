@@ -1,7 +1,8 @@
-// Zero-dependency real-time Voice Enhancer & Noise Remover (runs in parallel per 16 kHz chunk)
-// 1) 80 Hz high-pass IIR filter (removes fan, AC hum, wind, desk rumble)
-// 2) Adaptive noise-floor tracker + soft-knee noise gate (attenuates background hiss without clipping words)
-// 3) Gentle Automatic Gain Control (AGC) + soft tanh limiter (keeps quiet speech crisp for TinyASR)
+// Transparent, ASR-safe real-time Voice Enhancer for TinyFlow Desktop.
+// Keeps neural ASR (Silero VAD + TinyASR) happy with clean, LINEAR speech:
+// 1) Gentle 80 Hz 1st-order high-pass IIR filter (removes AC hum, fan rumble, desk bumps).
+// 2) Zero nonlinear tanh distortion and zero consonant-eating noise gate!
+// 3) Mild peak-safe linear boost only if input is extremely quiet.
 window.TinyFlowVoiceEnhancer = class VoiceEnhancer {
   constructor(sampleRate = 16000) {
     this.sr = sampleRate;
@@ -10,18 +11,13 @@ window.TinyFlowVoiceEnhancer = class VoiceEnhancer {
     this.hpAlpha = rc / (rc + dt);
     this.prevIn = 0;
     this.prevOut = 0;
-
-    this.noiseFloor = 0.008;
-    this.gateGain = 1.0;
-    this.agcGain = 1.6;
+    this.rmsSmooth = 0.02;
   }
 
   reset() {
     this.prevIn = 0;
     this.prevOut = 0;
-    this.noiseFloor = 0.008;
-    this.gateGain = 1.0;
-    this.agcGain = 1.6;
+    this.rmsSmooth = 0.02;
   }
 
   process(input) {
@@ -30,8 +26,8 @@ window.TinyFlowVoiceEnhancer = class VoiceEnhancer {
     let prevIn = this.prevIn;
     let prevOut = this.prevOut;
 
-    // Step 1: High-pass filter + measure chunk RMS
     let sumSq = 0;
+    let peak = 0;
     for (let i = 0; i < input.length; i++) {
       const x = input[i];
       const y = hpA * (prevOut + x - prevIn);
@@ -39,41 +35,32 @@ window.TinyFlowVoiceEnhancer = class VoiceEnhancer {
       prevOut = y;
       out[i] = y;
       sumSq += y * y;
+      const ay = y < 0 ? -y : y;
+      if (ay > peak) peak = ay;
     }
     this.prevIn = prevIn;
     this.prevOut = prevOut;
 
     const rms = Math.sqrt(sumSq / Math.max(1, input.length));
+    this.rmsSmooth = this.rmsSmooth * 0.92 + rms * 0.08;
 
-    // Step 2: Adaptive noise floor (updates quickly downward, very slowly upward)
-    if (rms < this.noiseFloor * 1.6) {
-      this.noiseFloor = this.noiseFloor * 0.90 + rms * 0.10;
-    } else {
-      this.noiseFloor = Math.min(0.045, this.noiseFloor * 0.996 + rms * 0.004);
+    // Gentle linear makeup gain only if mic signal is very quiet (never clips or distorts)
+    let gain = 1.0;
+    if (this.rmsSmooth > 0.002 && this.rmsSmooth < 0.05) {
+      gain = Math.min(1.8, 0.055 / this.rmsSmooth);
+      if (peak * gain > 0.95) gain = 0.95 / Math.max(0.001, peak);
     }
 
-    // Soft-knee noise gate target
-    const thresh = Math.max(0.009, this.noiseFloor * 1.85);
-    const targetGate = rms >= thresh ? 1.0 : Math.max(0.22, (rms / thresh) * (rms / thresh));
-    const gateSmooth = targetGate > this.gateGain ? 0.55 : 0.16; // fast open, smooth close
-    this.gateGain += (targetGate - this.gateGain) * gateSmooth;
-
-    // Step 3: Gentle AGC when speech is present
-    if (rms > thresh * 1.25) {
-      const desired = Math.max(0.95, Math.min(3.8, 0.11 / Math.max(0.015, rms)));
-      this.agcGain += (desired - this.agcGain) * 0.08;
+    if (gain !== 1.0) {
+      for (let i = 0; i < out.length; i++) {
+        const v = out[i] * gain;
+        out[i] = v > 0.98 ? 0.98 : v < -0.98 ? -0.98 : v;
+      }
     }
 
-    const totalGain = this.gateGain * this.agcGain;
-    let outSq = 0;
-    for (let i = 0; i < out.length; i++) {
-      const v = Math.tanh(out[i] * totalGain * 1.15) * 0.94;
-      out[i] = v;
-      outSq += v * v;
-    }
     return {
       pcm: out,
-      level: Math.min(1, Math.sqrt(outSq / Math.max(1, out.length)) * 5.2),
+      level: Math.min(1, rms * 8.5),
     };
   }
 };

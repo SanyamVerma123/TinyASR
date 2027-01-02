@@ -31,13 +31,16 @@
       .replace(/\bproton\s+mail\b/gi, "protonmail")
       .replace(/\brediff\s+mail\b/gi, "rediffmail")
       .replace(/\badd\s+the\s+rate(?:\s+of)?\b/gi, "at the rate")
-      .replace(/\bat\s+the\s+rate\s+of\b/gi, "at the rate")
+      .replace(/\bat\s+the\s+(?:rate\s+of|red|wait)\b/gi, "at the rate")
       .replace(/\battherate\b/gi, "at the rate")
-      .replace(/\bfullstop\b/gi, "full stop")
-      .replace(/\bquestionmark\b/gi, "question mark")
-      .replace(/\bsemi\s+colon\b/gi, "semicolon")
+      .replace(/\b(?:fullstop|full\s+stuff|fullstart|full\s+stock|pull\s+stop)\b/gi, "full stop")
+      .replace(/\b(?:questionmark|quest\s+mark)\b/gi, "question mark")
+      .replace(/\b(?:semi\s+colon|semi\s+cologne|sunny\s+colon)\b/gi, "semicolon")
       .replace(/\bback\s+slash\b/gi, "backslash")
-      .replace(/\bexlamation\b/gi, "exclamation");
+      .replace(/\b(?:exlamation|exclamation\s+bark|exclamation\s+dark)\b/gi, "exclamation")
+      .replace(/\b(?:brackette|braket|brackit)\b/gi, "bracket")
+      .replace(/\b(?:brackettes|brakets|brackits)\b/gi, "brackets")
+      .replace(/\bclothes\s+bracket\b/gi, "close bracket");
   }
 
   function convertEmailLocalTokens(localRaw) {
@@ -165,7 +168,7 @@
       ["(?:round\\s+brackets?|brackets?|parenthesis|parentheses)", "(", ")"],
     ];
     for (const [name, open, close] of inPairs) {
-      const rx = new RegExp(`\\bin\\s+(?:${name})\\b[:\\s]+([^\\n,.?!;:]+?)${boundaryLookahead}`, "gi");
+      const rx = new RegExp(`\\bin\\s+(?:${name})\\b[.,:\\s]+([^\\n,.?!;:]+?)${boundaryLookahead}`, "gi");
       out = out.replace(rx, (_, inner) => {
         const cleanInner = (inner || "").trim();
         return cleanInner ? `${open}${cleanInner}${close}` : "";

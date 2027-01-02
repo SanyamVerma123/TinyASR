@@ -345,6 +345,7 @@ let stopResolver = null;
 let audioCtx = null;
 let mediaStream = null;
 let processor = null;
+let drainingTail = false;
 
 function joinWords(words) {
   let out = "";
@@ -372,9 +373,13 @@ function downsampleTo16k(input, inRate) {
   const ratio = inRate / 16000;
   const outLen = Math.max(1, Math.floor(input.length / ratio));
   const out = new Float32Array(outLen);
+  // Box-average anti-aliasing downsample (preserves crisp s/f/p/t/k consonants at 16 kHz)
   for (let i = 0; i < outLen; i++) {
-    const pos = i * ratio, i0 = Math.floor(pos), i1 = Math.min(input.length - 1, i0 + 1);
-    out[i] = input[i0] * (1 - (pos - i0)) + input[i1] * (pos - i0);
+    const start = Math.floor(i * ratio);
+    const end = Math.min(input.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+    let sum = 0;
+    for (let j = start; j < end; j++) sum += input[j];
+    out[i] = sum / (end - start);
   }
   return out;
 }
@@ -444,18 +449,17 @@ async function startDictation() {
   if (!pack) { window.tinyflow.openHub(); return; }
 
   worker.postMessage({ type: "start", file: pack, lang: config.lang });
-  mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: false, autoGainControl: true } });
   try { audioCtx = new AudioContext({ sampleRate: 16000 }); } catch { audioCtx = new AudioContext(); }
   await audioCtx.resume();
   const actualRate = audioCtx.sampleRate;
-  window.tinyflow.log("mic started rate=" + actualRate + " (parallel VoiceEnhancer ON)");
+  window.tinyflow.log("mic started rate=" + actualRate + " (linear VoiceEnhancer + beam=4)");
 
   const src = audioCtx.createMediaStreamSource(mediaStream);
   processor = audioCtx.createScriptProcessor(2048, 1, 1);
   processor.onaudioprocess = (e) => {
-    if (state !== "listening") return;
+    if (state !== "listening" && !drainingTail) return;
     const pcm16k = downsampleTo16k(e.inputBuffer.getChannelData(0), actualRate);
-    // Parallel real-time DSP noise removal + AGC before TinyASR
     const enhanced = enhancer.process(pcm16k);
     liveAmp = enhanced.level;
     worker.postMessage({ type: "audio", x: enhanced.pcm }, [enhanced.pcm.buffer]);
@@ -467,7 +471,11 @@ async function startDictation() {
 
 async function stopAndRefine() {
   const refineStartMs = performance.now();
+  // Drain ~220ms tail so final syllable ("full stop", "office", etc.) is never clipped
+  drainingTail = true;
   setUiState("refining");
+  await new Promise((r) => setTimeout(r, 220));
+  drainingTail = false;
   try { processor?.disconnect(); } catch {}
   try { mediaStream?.getTracks().forEach((t) => t.stop()); } catch {}
   try { await audioCtx?.close(); } catch {}

@@ -93,13 +93,16 @@ object LocalDictationRefiner {
         .replace(Regex("\\bproton\\s+mail\\b", RegexOption.IGNORE_CASE), "protonmail")
         .replace(Regex("\\brediff\\s+mail\\b", RegexOption.IGNORE_CASE), "rediffmail")
         .replace(Regex("\\badd\\s+the\\s+rate(?:\\s+of)?\\b", RegexOption.IGNORE_CASE), "at the rate")
-        .replace(Regex("\\bat\\s+the\\s+rate\\s+of\\b", RegexOption.IGNORE_CASE), "at the rate")
+        .replace(Regex("\\bat\\s+the\\s+(?:rate\\s+of|red|wait)\\b", RegexOption.IGNORE_CASE), "at the rate")
         .replace(Regex("\\battherate\\b", RegexOption.IGNORE_CASE), "at the rate")
-        .replace(Regex("\\bfullstop\\b", RegexOption.IGNORE_CASE), "full stop")
-        .replace(Regex("\\bquestionmark\\b", RegexOption.IGNORE_CASE), "question mark")
-        .replace(Regex("\\bsemi\\s+colon\\b", RegexOption.IGNORE_CASE), "semicolon")
+        .replace(Regex("\\b(?:fullstop|full\\s+stuff|fullstart|full\\s+stock|pull\\s+stop)\\b", RegexOption.IGNORE_CASE), "full stop")
+        .replace(Regex("\\b(?:questionmark|quest\\s+mark)\\b", RegexOption.IGNORE_CASE), "question mark")
+        .replace(Regex("\\b(?:semi\\s+colon|semi\\s+cologne|sunny\\s+colon)\\b", RegexOption.IGNORE_CASE), "semicolon")
         .replace(Regex("\\bback\\s+slash\\b", RegexOption.IGNORE_CASE), "backslash")
-        .replace(Regex("\\bexlamation\\b", RegexOption.IGNORE_CASE), "exclamation")
+        .replace(Regex("\\b(?:exlamation|exclamation\\s+bark|exclamation\\s+dark)\\b", RegexOption.IGNORE_CASE), "exclamation")
+        .replace(Regex("\\b(?:brackette|braket|brackit)\\b", RegexOption.IGNORE_CASE), "bracket")
+        .replace(Regex("\\b(?:brackettes|brakets|brackits)\\b", RegexOption.IGNORE_CASE), "brackets")
+        .replace(Regex("\\bclothes\\s+bracket\\b", RegexOption.IGNORE_CASE), "close bracket")
 
     private fun convertEmailLocalTokens(localRaw: String): String {
         val s = localRaw.trim().lowercase()
@@ -216,7 +219,7 @@ object LocalDictationRefiner {
             Triple("(?:round\\s+brackets?|brackets?|parenthesis|parentheses)", "(", ")"),
         )
         for ((name, open, close) in inPairs) {
-            val rx = Regex("\\bin\\s+(?:$name)\\b[:\\s]+([^\\n,.?!;:]+?)$boundary", RegexOption.IGNORE_CASE)
+            val rx = Regex("\\bin\\s+(?:$name)\\b[.,:\\s]+([^\\n,.?!;:]+?)$boundary", RegexOption.IGNORE_CASE)
             out = rx.replace(out) { m ->
                 val inner = m.groupValues[1].trim()
                 if (inner.isNotEmpty()) "$open$inner$close" else ""
