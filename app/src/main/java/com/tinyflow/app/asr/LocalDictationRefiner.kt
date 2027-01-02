@@ -1,12 +1,39 @@
 package com.tinyflow.app.asr
 
 /**
- * On-device Wispr Flow-grade refiner for offline / local-fallback TinyASR transcripts.
- * Handles filler removal, spoken self-corrections ("sorry not this but that"),
- * automatic email detection, numbered points, bullet lists, and paragraph breaks
- * without requiring manual style switching.
+ * On-device Wispr Flow-grade refiner for offline TinyASR transcripts.
+ * Handles filler removal, spoken self-corrections, spoken punctuation & symbols
+ * (full stop, comma, question mark, exclamation mark, colon, semicolon, dash, etc.),
+ * bracket/quote wrapping ("in bracket ...", "open bracket ... close bracket"),
+ * spoken email ID & URL formatting ("john dot doe at gmail dot com" -> john.doe@gmail.com),
+ * math expressions, auto-grammar fixes, emails, numbered points, bullet lists, and paragraphs.
  */
 object LocalDictationRefiner {
+
+    private val NUMBER_WORDS = mapOf(
+        "zero" to "0", "oh" to "0", "one" to "1", "two" to "2", "three" to "3", "four" to "4",
+        "five" to "5", "six" to "6", "seven" to "7", "eight" to "8", "nine" to "9",
+        "ten" to "10", "eleven" to "11", "twelve" to "12", "thirteen" to "13", "fourteen" to "14",
+        "fifteen" to "15", "sixteen" to "16", "seventeen" to "17", "eighteen" to "18", "nineteen" to "19",
+        "twenty" to "20", "thirty" to "30", "forty" to "40", "fifty" to "50", "sixty" to "60",
+        "seventy" to "70", "eighty" to "80", "ninety" to "90",
+    )
+
+    private const val TLD_PART = "(?:co\\s+dot\\s+in|co\\.in|co\\s+dot\\s+uk|co\\.uk|com\\s+dot\\s+au|com\\.au|ac\\s+dot\\s+in|gov\\s+dot\\s+in|org\\s+dot\\s+in|edu\\s+dot\\s+in|com|org|net|edu|gov|io|ai|dev|app|info|biz|me|in|uk|us|ca|au|de|fr|co|tv|xyz|tech|online|site|store|cloud)"
+    private const val TLD_PLAIN = "(?:co\\.in|co\\.uk|com\\.au|ac\\.in|gov\\.in|org\\.in|edu\\.in|com|org|net|edu|gov|io|ai|dev|app|info|biz|me|in|uk|us|ca|au|de|fr|co|tv|xyz|tech|online|site|store|cloud)"
+
+    private val EMAIL_LOCAL_STOP = setOf(
+        "is", "was", "are", "be", "to", "at", "on", "in", "of", "for", "from", "with", "by",
+        "my", "your", "his", "her", "our", "their", "email", "mail", "id", "address", "send",
+        "contact", "reach", "write", "message", "please", "pls", "and", "or", "the", "a", "an",
+        "it", "this", "that", "here", "hi", "hello", "hey", "dear", "use", "try", "put", "type",
+        "me", "him", "them", "us", "call", "text", "dm", "cc", "bcc",
+    )
+
+    private val EMAIL_RX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+    private val URL_RX = Regex("(?:https?://|www\\.)[^\\s]+", RegexOption.IGNORE_CASE)
+    private val BARE_DOMAIN_RX = Regex("\\b[A-Za-z0-9\\-]+\\.(?:co\\.in|co\\.uk|com\\.au|ac\\.in|gov\\.in|org\\.in|edu\\.in|com|org|net|edu|gov|io|ai|dev|app|info|biz|in|uk|us)(?:/[^\\s.,!?;:)\\]]*)?(?=\\b|$)", RegexOption.IGNORE_CASE)
+    private val STANDALONE_EMAIL_RX = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
 
     fun refine(
         rawText: String,
@@ -27,6 +54,9 @@ object LocalDictationRefiner {
 
         if (smartFormatting) {
             cleaned = resolveSpokenSelfCorrections(cleaned)
+            cleaned = normalizeBrandSplits(cleaned)
+            cleaned = convertSpokenEmailsAndUrls(cleaned)
+            cleaned = convertSpokenPunctuationAndSymbols(cleaned)
         }
 
         val emailParts = if (smartFormatting) detectEmailParts(cleaned) else null
@@ -55,12 +85,328 @@ object LocalDictationRefiner {
         )
     }
 
+    private fun normalizeBrandSplits(text: String): String = text
+        .replace(Regex("\\bg\\s+mail\\b", RegexOption.IGNORE_CASE), "gmail")
+        .replace(Regex("\\bout\\s+look\\b", RegexOption.IGNORE_CASE), "outlook")
+        .replace(Regex("\\bhot\\s+mail\\b", RegexOption.IGNORE_CASE), "hotmail")
+        .replace(Regex("\\bi\\s+cloud\\b", RegexOption.IGNORE_CASE), "icloud")
+        .replace(Regex("\\bproton\\s+mail\\b", RegexOption.IGNORE_CASE), "protonmail")
+        .replace(Regex("\\brediff\\s+mail\\b", RegexOption.IGNORE_CASE), "rediffmail")
+        .replace(Regex("\\badd\\s+the\\s+rate(?:\\s+of)?\\b", RegexOption.IGNORE_CASE), "at the rate")
+        .replace(Regex("\\bat\\s+the\\s+rate\\s+of\\b", RegexOption.IGNORE_CASE), "at the rate")
+        .replace(Regex("\\battherate\\b", RegexOption.IGNORE_CASE), "at the rate")
+        .replace(Regex("\\bfullstop\\b", RegexOption.IGNORE_CASE), "full stop")
+        .replace(Regex("\\bquestionmark\\b", RegexOption.IGNORE_CASE), "question mark")
+        .replace(Regex("\\bsemi\\s+colon\\b", RegexOption.IGNORE_CASE), "semicolon")
+        .replace(Regex("\\bback\\s+slash\\b", RegexOption.IGNORE_CASE), "backslash")
+        .replace(Regex("\\bexlamation\\b", RegexOption.IGNORE_CASE), "exclamation")
+
+    private fun convertEmailLocalTokens(localRaw: String): String {
+        val s = localRaw.trim().lowercase()
+            .replace(Regex("\\b(?:dot|period)\\b"), ".")
+            .replace(Regex("\\bunderscore\\b"), "_")
+            .replace(Regex("\\b(?:dash|hyphen|minus)\\b"), "-")
+            .replace(Regex("\\bplus\\b"), "+")
+        return s.split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+            .joinToString("") { NUMBER_WORDS[it] ?: it }
+            .replace(Regex("\\.{2,}"), ".")
+            .trim('.')
+            .replace(Regex("^[._+-]+"), "")
+    }
+
+    private fun convertEmailDomain(domainRaw: String): String = domainRaw
+        .trim()
+        .lowercase()
+        .replace(Regex("\\s*\\bdot\\b\\s*"), ".")
+        .replace(Regex("\\s*\\b(?:dash|hyphen)\\b\\s*"), "-")
+        .replace(Regex("\\s+"), "")
+        .replace(Regex("\\.{2,}"), ".")
+        .trim('.')
+
+    fun convertSpokenEmailsAndUrls(text: String): String {
+        val emailSpokenRx = Regex(
+            "([A-Za-z0-9._%+\\-]+(?:\\s+[A-Za-z0-9._%+\\-]+){0,7})\\s+(?:at\\s+the\\s+rate|at\\s+sign|@|\\bat\\b)\\s+([A-Za-z0-9\\-]+(?:\\s+(?:dot|dash|hyphen|\\.)\\s+[A-Za-z0-9\\-]+|\\s+[A-Za-z0-9\\-]+){0,2}?\\s*(?:dot|\\.)\\s*$TLD_PART)(?=\\b|[,.;:!?)\\]}\"']|$)",
+            RegexOption.IGNORE_CASE,
+        )
+        var out = emailSpokenRx.replace(text) { m ->
+            val localPart = m.groupValues[1]
+            val domainPart = m.groupValues[2]
+            val tokens = localPart.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            var cut = 0
+            for (i in tokens.lastIndex downTo 0) {
+                val w = tokens[i].lowercase().replace(Regex("^[,.;:!?]+|[,.;:!?]+$"), "")
+                if (w in EMAIL_LOCAL_STOP) {
+                    cut = i + 1
+                    break
+                }
+                if (i < tokens.lastIndex && Regex("[,.;:!?]$").containsMatchIn(tokens[i])) {
+                    cut = i + 1
+                    break
+                }
+            }
+            val prefixTokens = tokens.take(cut)
+            val userTokens = tokens.drop(cut)
+            if (userTokens.isEmpty()) return@replace m.value
+            val local = convertEmailLocalTokens(userTokens.joinToString(" "))
+            val domain = convertEmailDomain(domainPart)
+            if (local.isEmpty() || domain.isEmpty() || !domain.contains('.')) return@replace m.value
+            val email = "$local@$domain"
+            if (prefixTokens.isNotEmpty()) "${prefixTokens.joinToString(" ")} $email" else email
+        }
+
+        // Clean accidental spaces inside existing "@" email addresses
+        val existingEmailRx = Regex(
+            "\\b([A-Za-z0-9._%+\\-]+)\\s*@\\s*([A-Za-z0-9\\-]+(?:\\s*\\.\\s*[A-Za-z0-9\\-]+)*\\s*\\.\\s*$TLD_PLAIN)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        out = existingEmailRx.replace(out) { m ->
+            "${m.groupValues[1].lowercase()}@${m.groupValues[2].replace(Regex("\\s+"), "").lowercase()}"
+        }
+
+        // Spoken www URLs & common bare domains (with optional /path segments)
+        val wwwRx = Regex(
+            "\\bwww\\s+dot\\s+([A-Za-z0-9\\-]+(?:\\s+dot\\s+[A-Za-z0-9\\-]+)*\\s+dot\\s+$TLD_PART(?:\\s+(?:slash|/)\\s*[A-Za-z0-9._\\-]+)*)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        out = wwwRx.replace(out) { m ->
+            "www." + m.groupValues[1].lowercase()
+                .replace(Regex("\\s+dot\\s+"), ".")
+                .replace(Regex("\\s*(?:slash|/)\\s*"), "/")
+                .replace(Regex("\\s+"), "")
+        }
+
+        val domainRx = Regex(
+            "\\b([A-Za-z0-9\\-]+)\\s+dot\\s+(com|org|net|edu|gov|io|ai|dev|app|in|co\\s+dot\\s+in|co\\s+dot\\s+uk)((?:\\s+(?:slash|/)\\s*[A-Za-z0-9._\\-]+)*)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        out = domainRx.replace(out) { m ->
+            val offset = m.range.first
+            if (offset > 0 && out[offset - 1] == '@') return@replace m.value
+            val tld = m.groupValues[2].lowercase().replace(Regex("\\s+dot\\s+"), ".").replace(Regex("\\s+"), "")
+            val pathTail = m.groupValues[3].lowercase().replace(Regex("\\s*(?:slash|/)\\s*"), "/").replace(Regex("\\s+"), "")
+            "${m.groupValues[1].lowercase()}.$tld$pathTail"
+        }
+
+        return out
+    }
+
+    private fun convertBracketsAndQuotes(text: String): String {
+        var out = text
+        val pairs = listOf(
+            Triple("(?:round\\s+)?(?:bracket|brackets|parenthesis|parentheses)", "(", ")"),
+            Triple("square\\s+(?:bracket|brackets)", "[", "]"),
+            Triple("curly\\s+(?:bracket|brackets|brace|braces)|(?:brace|braces)", "{", "}"),
+            Triple("angle\\s+(?:bracket|brackets)", "<", ">"),
+            Triple("double\\s+(?:quote|quotes|quotation(?:\\s+mark)?)|(?:quote|quotes|quotation\\s+mark)", "\"", "\""),
+            Triple("single\\s+(?:quote|quotes|quotation(?:\\s+mark)?)", "'", "'"),
+        )
+        for ((name, open, close) in pairs) {
+            val rx = Regex("\\bopen\\s+(?:$name)\\b[,:\\s]*([\\s\\S]+?)\\s*\\bclose\\s+(?:$name)\\b", RegexOption.IGNORE_CASE)
+            out = rx.replace(out) { m -> "$open${m.groupValues[1].trim()}$close" }
+        }
+
+        val boundary = "(?=\\s*(?:,|\\.|\\?|!|;|:|\\n|$|\\b(?:full\\s+stop|period|comma|question\\s+mark|exclamation(?:\\s+mark|\\s+point)?|semicolon|colon|new\\s+line|next\\s+line|new\\s+paragraph|next\\s+paragraph|dash|end\\s+bracket|close\\s+(?:bracket|brackets|parenthesis|parentheses|quote|quotes))\\b))"
+        val inPairs = listOf(
+            Triple("(?:square\\s+brackets?)", "[", "]"),
+            Triple("(?:curly\\s+brackets?|curly\\s+braces?|braces?)", "{", "}"),
+            Triple("(?:angle\\s+brackets?)", "<", ">"),
+            Triple("(?:single\\s+quotes?|single\\s+quotation(?:\\s+marks?)?)", "'", "'"),
+            Triple("(?:double\\s+quotes?|double\\s+quotation(?:\\s+marks?)?|quotes?|inverted\\s+commas?)", "\"", "\""),
+            Triple("(?:round\\s+brackets?|brackets?|parenthesis|parentheses)", "(", ")"),
+        )
+        for ((name, open, close) in inPairs) {
+            val rx = Regex("\\bin\\s+(?:$name)\\b[:\\s]+([^\\n,.?!;:]+?)$boundary", RegexOption.IGNORE_CASE)
+            out = rx.replace(out) { m ->
+                val inner = m.groupValues[1].trim()
+                if (inner.isNotEmpty()) "$open$inner$close" else ""
+            }
+        }
+
+        val singles = listOf(
+            Regex("\\bopen\\s+(?:round\\s+)?(?:bracket|parenthesis|paren)\\b", RegexOption.IGNORE_CASE) to "(",
+            Regex("\\b(?:close|end)\\s+(?:round\\s+)?(?:bracket|parenthesis|paren)\\b", RegexOption.IGNORE_CASE) to ")",
+            Regex("\\bopen\\s+square\\s+bracket\\b", RegexOption.IGNORE_CASE) to "[",
+            Regex("\\b(?:close|end)\\s+square\\s+bracket\\b", RegexOption.IGNORE_CASE) to "]",
+            Regex("\\bopen\\s+(?:curly\\s+)?(?:bracket|brace)\\b", RegexOption.IGNORE_CASE) to "{",
+            Regex("\\b(?:close|end)\\s+(?:curly\\s+)?(?:bracket|brace)\\b", RegexOption.IGNORE_CASE) to "}",
+            Regex("\\bopen\\s+angle\\s+bracket\\b", RegexOption.IGNORE_CASE) to "<",
+            Regex("\\b(?:close|end)\\s+angle\\s+bracket\\b", RegexOption.IGNORE_CASE) to ">",
+            Regex("\\bopen\\s+(?:double\\s+)?(?:quote|quotes|quotation\\s+mark)\\b", RegexOption.IGNORE_CASE) to "\"",
+            Regex("\\b(?:close|end)\\s+(?:double\\s+)?(?:quote|quotes|quotation\\s+mark)\\b", RegexOption.IGNORE_CASE) to "\"",
+            Regex("\\bopen\\s+single\\s+(?:quote|quotes)\\b", RegexOption.IGNORE_CASE) to "'",
+            Regex("\\b(?:close|end)\\s+single\\s+(?:quote|quotes)\\b", RegexOption.IGNORE_CASE) to "'",
+            Regex("\\bopen\\s+brackets\\b", RegexOption.IGNORE_CASE) to "(",
+            Regex("\\bclose\\s+brackets\\b", RegexOption.IGNORE_CASE) to ")",
+        )
+        for ((rx, sym) in singles) {
+            out = out.replace(rx, sym)
+        }
+        return out
+    }
+
+    fun convertSpokenPunctuationAndSymbols(text: String): String {
+        var out = text
+            .replace(Regex("\\b(?:new|next)\\s+paragraph\\b[.,:;]?", RegexOption.IGNORE_CASE), "\n\n")
+            .replace(Regex("\\b(?:new|next)\\s+line\\b[.,:;]?", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("\\btab\\s+(?:space|key)\\b", RegexOption.IGNORE_CASE), "\t")
+
+        // Currency & percentage numbers
+        out = out
+            .replace(Regex("\\b(\\d+(?:\\.\\d+)?)\\s*(?:percent|percentage)(?:\\s+sign)?\\b", RegexOption.IGNORE_CASE), "$1%")
+            .replace(Regex("\\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\\s+(?:percent|percentage)\\b", RegexOption.IGNORE_CASE)) { m ->
+                "${NUMBER_WORDS[m.groupValues[1].lowercase()] ?: m.groupValues[1]}%"
+            }
+            .replace(Regex("\\b(?:rupees?|inr)\\s+(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\b", RegexOption.IGNORE_CASE), "₹$1")
+            .replace(Regex("\\b(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\s+(?:rupees?|inr)\\b", RegexOption.IGNORE_CASE), "₹$1")
+            .replace(Regex("\\b(?:dollars?|usd)\\s+(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\b", RegexOption.IGNORE_CASE)) { m -> "$${m.groupValues[1]}" }
+            .replace(Regex("\\b(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\s+(?:dollars?|usd)\\b", RegexOption.IGNORE_CASE)) { m -> "$${m.groupValues[1]}" }
+            .replace(Regex("\\b(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\s+euros?\\b", RegexOption.IGNORE_CASE), "€$1")
+            .replace(Regex("\\beuros?\\s+(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\b", RegexOption.IGNORE_CASE), "€$1")
+            .replace(Regex("\\b(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\s+pounds?(?:\\s+sterling)?\\b", RegexOption.IGNORE_CASE), "£$1")
+
+        out = convertBracketsAndQuotes(out)
+
+        val symbolRules = listOf(
+            Regex("\\b(?:ellipsis|dot\\s+dot\\s+dot|three\\s+dots)\\b", RegexOption.IGNORE_CASE) to "...",
+            Regex("\\bexclamation\\s+(?:mark|point)\\b", RegexOption.IGNORE_CASE) to "!",
+            Regex("\\bquestion\\s+mark\\b", RegexOption.IGNORE_CASE) to "?",
+            Regex("\\bfull\\s+stop\\b", RegexOption.IGNORE_CASE) to ".",
+            Regex("\\bsemi\\s*-?\\s*colon\\b", RegexOption.IGNORE_CASE) to ";",
+            Regex("\\bem\\s+dash\\b", RegexOption.IGNORE_CASE) to "—",
+            Regex("\\ben\\s+dash\\b", RegexOption.IGNORE_CASE) to "–",
+            Regex("\\bforward\\s+slash\\b", RegexOption.IGNORE_CASE) to "/",
+            Regex("\\bbackslash\\b", RegexOption.IGNORE_CASE) to "\\",
+            Regex("\\bvertical\\s+bar\\b", RegexOption.IGNORE_CASE) to "|",
+            Regex("\\b(?:hashtag|hash\\s+tag)\\s+([A-Za-z0-9_]+)\\b", RegexOption.IGNORE_CASE) to "#$1",
+            Regex("\\b(?:hash\\s+(?:sign|symbol|mark)|pound\\s+sign|number\\s+sign)\\b", RegexOption.IGNORE_CASE) to "#",
+            Regex("\\b(?:at\\s+the\\s+rate|at\\s+sign|at\\s+symbol)\\b", RegexOption.IGNORE_CASE) to "@",
+            Regex("\\b(?:percent\\s+sign|percentage\\s+sign|percent\\s+symbol)\\b", RegexOption.IGNORE_CASE) to "%",
+            Regex("\\bdollar\\s+(?:sign|symbol)\\b", RegexOption.IGNORE_CASE) to "$",
+            Regex("\\brupee\\s+(?:sign|symbol)\\b", RegexOption.IGNORE_CASE) to "₹",
+            Regex("\\beuro\\s+(?:sign|symbol)\\b", RegexOption.IGNORE_CASE) to "€",
+            Regex("\\bpound\\s+sterling\\s+(?:sign|symbol)\\b", RegexOption.IGNORE_CASE) to "£",
+            Regex("\\byen\\s+(?:sign|symbol)\\b", RegexOption.IGNORE_CASE) to "¥",
+            Regex("\\b(?:and\\s+sign|ampersand)\\b", RegexOption.IGNORE_CASE) to "&",
+            Regex("\\b(?:asterisk|star\\s+(?:sign|symbol))\\b", RegexOption.IGNORE_CASE) to "*",
+            Regex("\\bplus\\s+(?:sign|symbol)\\b", RegexOption.IGNORE_CASE) to "+",
+            Regex("\\bminus\\s+(?:sign|symbol)\\b", RegexOption.IGNORE_CASE) to "-",
+            Regex("\\bequals?\\s+(?:sign|symbol)\\b", RegexOption.IGNORE_CASE) to "=",
+            Regex("\\bless\\s+than\\s+(?:sign|symbol)\\b", RegexOption.IGNORE_CASE) to "<",
+            Regex("\\bgreater\\s+than\\s+(?:sign|symbol)\\b", RegexOption.IGNORE_CASE) to ">",
+            Regex("\\bright\\s+arrow\\b", RegexOption.IGNORE_CASE) to "→",
+            Regex("\\bleft\\s+arrow\\b", RegexOption.IGNORE_CASE) to "←",
+            Regex("\\bdegree(?:s)?\\s+(?:sign|symbol)\\b", RegexOption.IGNORE_CASE) to "°",
+            Regex("\\bcopyright\\s+(?:sign|symbol)\\b", RegexOption.IGNORE_CASE) to "©",
+            Regex("\\bregistered\\s+(?:sign|symbol)\\b", RegexOption.IGNORE_CASE) to "®",
+            Regex("\\btrademark\\s+(?:sign|symbol)\\b", RegexOption.IGNORE_CASE) to "™",
+            Regex("\\bunderscore\\b", RegexOption.IGNORE_CASE) to "_",
+            Regex("\\btilde\\b", RegexOption.IGNORE_CASE) to "~",
+            Regex("\\bcaret\\b", RegexOption.IGNORE_CASE) to "^",
+            Regex("\\bapostrophe\\b", RegexOption.IGNORE_CASE) to "'",
+            Regex("\\bcolon\\b", RegexOption.IGNORE_CASE) to ":",
+            Regex("\\bcomma\\b", RegexOption.IGNORE_CASE) to ",",
+            Regex("\\bhyphen\\b", RegexOption.IGNORE_CASE) to "-",
+            Regex("\\bdash\\b", RegexOption.IGNORE_CASE) to " — ",
+            Regex("\\bslash\\b", RegexOption.IGNORE_CASE) to "/",
+            Regex("\\bpipe\\b", RegexOption.IGNORE_CASE) to "|",
+        )
+        for ((rx, sym) in symbolRules) {
+            out = if (sym == "$" || sym == "\\") {
+                rx.replace(out) { sym }
+            } else {
+                rx.replace(out, sym)
+            }
+        }
+
+        // Context-guarded "exclamation"
+        val exclGuards = setOf("a", "an", "the", "with", "that", "this", "no", "his", "her", "my")
+        out = Regex("(^|\\s)exclamation\\b", RegexOption.IGNORE_CASE).replace(out) { m ->
+            val before = out.substring(0, m.range.first).trim().split(Regex("\\s+")).lastOrNull()?.lowercase() ?: ""
+            if (before in exclGuards) m.value else "!"
+        }
+
+        // Context-guarded "period"
+        val periodGuards = setOf(
+            "a", "an", "the", "this", "that", "time", "grace", "trial", "waiting", "notice",
+            "probation", "long", "short", "brief", "same", "entire", "whole", "first", "last",
+            "next", "certain", "given", "every", "each", "billing", "pay", "school", "class", "history",
+        )
+        out = Regex("(^|\\s)period\\b", RegexOption.IGNORE_CASE).replace(out) { m ->
+            val before = out.substring(0, m.range.first).trim().split(Regex("\\s+")).lastOrNull()?.lowercase() ?: ""
+            val after = out.substring(m.range.last + 1).trim().split(Regex("\\s+")).firstOrNull()?.lowercase() ?: ""
+            if (before in periodGuards || after == "of") m.value else "."
+        }
+
+        return out
+    }
+
+    private class ProtectedText(
+        val text: String,
+        private val saved: List<String>,
+    ) {
+        fun restore(input: String): String =
+            Regex("\uE000(\\d+)\uE001").replace(input) { m ->
+                saved.getOrNull(m.groupValues[1].toIntOrNull() ?: -1) ?: m.value
+            }
+    }
+
+    private fun protectTokens(input: String): ProtectedText {
+        val saved = mutableListOf<String>()
+        var text = input
+        val masks = listOf(
+            URL_RX,
+            EMAIL_RX,
+            BARE_DOMAIN_RX,
+            Regex("\\b\\d+\\.\\d+\\b"),
+            Regex("\\b\\d{1,2}:\\d{2}\\b"),
+            Regex("\\b(?:e\\.g\\.|i\\.e\\.|Mr\\.|Mrs\\.|Ms\\.|Dr\\.|Prof\\.|vs\\.|etc\\.|U\\.S\\.|U\\.K\\.)", RegexOption.IGNORE_CASE),
+        )
+        for (rx in masks) {
+            text = rx.replace(text) { m ->
+                val key = "\uE000${saved.size}\uE001"
+                saved.add(m.value)
+                key
+            }
+        }
+        return ProtectedText(text, saved)
+    }
+
+    fun cleanupPunctuationSpacing(raw: String): String {
+        val pt = protectTokens(raw)
+        var text = pt.text
+            .replace(Regex("[ \\t]+([.,!?:;)\\]}%>])"), "$1")
+            .replace(Regex("([(\\[{<])[ \\t]+"), "$1")
+            .replace(Regex("\"[ \\t]+([^\"]+)[ \\t]*\""), "\"$1\"")
+            .replace(Regex("\"([^\"]+)[ \\t]+\""), "\"$1\"")
+            .replace(Regex("\\.{4,}"), "...")
+            .replace(Regex("(?<!\\.)\\.{2}(?!\\.)"), ".")
+            .replace(Regex(",\\s*\\."), ".")
+            .replace(Regex("\\.\\s*,"), ",")
+            .replace(Regex("([?!])\\s*[.,]"), "$1")
+            .replace(Regex(",\\s*([?!:;])"), "$1")
+            .replace(Regex(":\\s*\\."), ":")
+            .replace(Regex(";{2,}"), ";")
+            .replace(Regex(",{2,}"), ",")
+            .replace(Regex("\\?{2,}"), "?")
+            .replace(Regex("!{2,}"), "!")
+            .replace(Regex("([,!?:;])([A-Za-z0-9(\\[{])"), "$1 $2")
+            .replace(Regex("(?<!\\.)\\.([A-Za-z(\\[{])"), ". $1")
+            .replace(Regex("([A-Za-z0-9])([(\\[{])"), "$1 $2")
+            .replace(Regex("[ \\t]*—[ \\t]*"), " — ")
+            .replace(Regex("[ \\t]{2,}"), " ")
+            .replace(Regex("[ \\t]*\\n[ \\t]*"), "\n")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+        return pt.restore(text)
+    }
+
     fun resolveSpokenSelfCorrections(raw: String): String {
         var text = raw.replace(Regex("[ \\t]+"), " ").trim()
         if (text.isEmpty()) return ""
 
         text = text.replace(
-            Regex("\\b(i|the|a|an|to|we|you|they|it|is|in|on|at|for|and|but|or|of)\\s+\\1\\b", RegexOption.IGNORE_CASE),
+            Regex("\\b(i|the|a|an|to|we|you|they|it|is|in|on|at|for|and|but|or|of|that|this|my|your)\\s+\\1\\b", RegexOption.IGNORE_CASE),
             "$1",
         )
 
@@ -211,7 +557,8 @@ object LocalDictationRefiner {
     }
 
     private fun normalizePronounAndSentences(text: String, autoPunctuation: Boolean): String {
-        var out = text
+        val pt = protectTokens(text)
+        var out = pt.text
             .replace(Regex("\\bi\\b"), "I")
             .replace(Regex("\\bi('(?:m|ll|ve|d))\\b", RegexOption.IGNORE_CASE)) { m ->
                 "I${m.groupValues[1].lowercase()}"
@@ -220,11 +567,11 @@ object LocalDictationRefiner {
                 "${m.groupValues[1]} ${m.groupValues[2].uppercase()}"
             }
         if (autoPunctuation) {
-            out = out.replace(Regex("(^|[.!?]\\s+)([a-z])")) { m ->
-                "${m.groupValues[1]}${m.groupValues[2].uppercase()}"
+            out = out.replace(Regex("(^|[.!?]\\s+)([(\\[{\"']*)([a-z])")) { m ->
+                "${m.groupValues[1]}${m.groupValues[2]}${m.groupValues[3].uppercase()}"
             }
         }
-        return out
+        return pt.restore(out)
     }
 
     private fun formatBodyBlock(
@@ -239,16 +586,15 @@ object LocalDictationRefiner {
 
         if (smartFormatting) {
             formatted = formatted
-                .replace(Regex("\\b(?:new|next)\\s+paragraph\\b[.,:;]?", RegexOption.IGNORE_CASE), "\n\n")
-                .replace(Regex("\\b(?:new|next)\\s+line\\b[.,:;]?", RegexOption.IGNORE_CASE), "\n")
                 .replace(Regex("[ \\t]*\\n[ \\t]*"), "\n")
                 .replace(Regex("\\n{3,}"), "\n\n")
                 .trim()
 
             tryFormatExplicitList(formatted, preferBullets, autoPunctuation)?.let {
-                return fixBasicGrammar(normalizeMathExpressions(it))
+                return cleanupPunctuationSpacing(fixBasicGrammar(normalizeMathExpressions(it)))
             }
             formatted = fixBasicGrammar(normalizeMathExpressions(formatted))
+            formatted = cleanupPunctuationSpacing(formatted)
         }
 
         formatted = normalizePronounAndSentences(formatted, autoPunctuation)
@@ -256,9 +602,15 @@ object LocalDictationRefiner {
         if (autoPunctuation && formatted.isNotEmpty()) {
             formatted = formatted.split("\n").joinToString("\n") { line ->
                 val t = line.trim()
-                if (t.isEmpty()) "" else if (PURE_EQUATION_REGEX.matches(t)) t else {
-                    val cap = capitalizeLine(t)
-                    if (Regex("[.!?:]$").containsMatchIn(cap)) cap else "$cap."
+                when {
+                    t.isEmpty() -> ""
+                    PURE_EQUATION_REGEX.matches(t) -> t
+                    STANDALONE_EMAIL_RX.matches(t) || URL_RX.matches(t) -> t.lowercase()
+                    else -> {
+                        val cap = if (STANDALONE_EMAIL_RX.matches(t.split(Regex("\\s+")).firstOrNull() ?: "")) t else capitalizeLine(t)
+                        val lastTok = cap.split(Regex("\\s+")).lastOrNull() ?: ""
+                        if (Regex("[.!?:\"')\\]}>%]$").containsMatchIn(cap) || STANDALONE_EMAIL_RX.matches(lastTok) || URL_RX.matches(lastTok)) cap else "$cap."
+                    }
                 }
             }
         }
@@ -350,7 +702,12 @@ object LocalDictationRefiner {
 
     private fun capitalizeLine(text: String): String {
         val t = text.trim()
-        return if (t.isEmpty()) "" else t.replaceFirstChar { it.uppercaseChar() }
+        if (t.isEmpty()) return ""
+        val firstTok = t.split(Regex("\\s+")).firstOrNull() ?: ""
+        if (STANDALONE_EMAIL_RX.matches(firstTok) || URL_RX.matches(firstTok)) return t
+        return Regex("^([(\\[{\"']*)([a-z])").replace(t) { m ->
+            "${m.groupValues[1]}${m.groupValues[2].uppercase()}"
+        }
     }
 
     private fun cleanListItem(text: String): String = text
@@ -470,9 +827,12 @@ object LocalDictationRefiner {
         "to", "will", "would", "could", "should", "can", "may", "might", "must", "does", "did", "let", "help", "make",
     )
 
+    private val FIXED_BRANDS = setOf("I'm", "I've", "GitHub", "WhatsApp", "YouTube", "LinkedIn", "iPhone", "TinyFlow", "TinyASR")
+
     fun fixBasicGrammar(input: String): String {
         if (input.isEmpty()) return input
-        var text = input
+        val pt = protectTokens(input)
+        var text = pt.text
 
         val contractions = listOf(
             Regex("\\bdont\\b", RegexOption.IGNORE_CASE) to "don't",
@@ -498,10 +858,33 @@ object LocalDictationRefiner {
             Regex("\\btheres\\b", RegexOption.IGNORE_CASE) to "there's",
             Regex("\\bim\\b", RegexOption.IGNORE_CASE) to "I'm",
             Regex("\\bive\\b", RegexOption.IGNORE_CASE) to "I've",
+            Regex("\\bweve\\b", RegexOption.IGNORE_CASE) to "we've",
+            Regex("\\btheyve\\b", RegexOption.IGNORE_CASE) to "they've",
+            Regex("\\byouve\\b", RegexOption.IGNORE_CASE) to "you've",
+            Regex("\\byoull\\b", RegexOption.IGNORE_CASE) to "you'll",
+            Regex("\\btheyll\\b", RegexOption.IGNORE_CASE) to "they'll",
+            Regex("\\bwouldve\\b", RegexOption.IGNORE_CASE) to "would've",
+            Regex("\\bcouldve\\b", RegexOption.IGNORE_CASE) to "could've",
+            Regex("\\bshouldve\\b", RegexOption.IGNORE_CASE) to "should've",
             Regex("\\balot\\b", RegexOption.IGNORE_CASE) to "a lot",
+            Regex("\\bthankyou\\b", RegexOption.IGNORE_CASE) to "thank you",
+            Regex("\\bincase\\b", RegexOption.IGNORE_CASE) to "in case",
+            Regex("\\baswell\\b", RegexOption.IGNORE_CASE) to "as well",
+            Regex("\\binfact\\b", RegexOption.IGNORE_CASE) to "in fact",
+            Regex("\\batleast\\b", RegexOption.IGNORE_CASE) to "at least",
+            Regex("\\beverytime\\b", RegexOption.IGNORE_CASE) to "every time",
+            Regex("\\bnoone\\b", RegexOption.IGNORE_CASE) to "no one",
+            Regex("\\beachother\\b", RegexOption.IGNORE_CASE) to "each other",
+            Regex("\\bgithub\\b", RegexOption.IGNORE_CASE) to "GitHub",
+            Regex("\\bwhatsapp\\b", RegexOption.IGNORE_CASE) to "WhatsApp",
+            Regex("\\byoutube\\b", RegexOption.IGNORE_CASE) to "YouTube",
+            Regex("\\blinkedin\\b", RegexOption.IGNORE_CASE) to "LinkedIn",
+            Regex("\\biphone\\b", RegexOption.IGNORE_CASE) to "iPhone",
+            Regex("\\btinyflow\\b", RegexOption.IGNORE_CASE) to "TinyFlow",
+            Regex("\\btinyasr\\b", RegexOption.IGNORE_CASE) to "TinyASR",
         )
         for ((rx, rep) in contractions) {
-            text = rx.replace(text) { m -> if (rep.startsWith("I")) rep else preserveCase(m.value, rep) }
+            text = rx.replace(text) { m -> if (rep in FIXED_BRANDS) rep else preserveCase(m.value, rep) }
         }
 
         text = text
@@ -543,7 +926,6 @@ object LocalDictationRefiner {
                 "A ${it.groupValues[2]}"
             }
 
-        return text
+        return pt.restore(text)
     }
 }
-

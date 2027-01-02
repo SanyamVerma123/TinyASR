@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -58,6 +59,8 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
@@ -368,9 +371,11 @@ private fun TinyFlowApp(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter,
             ) {
-                when (selectedTab) {
+                Box(modifier = Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+                    when (selectedTab) {
                     AppTab.HOME -> HomeScreen(
                         dictations = dictations,
                         hasMicPermission = hasMicPermission,
@@ -504,24 +509,27 @@ private fun TinyFlowApp(
                         onOpenOverlay = { openOverlaySettings() },
                         onOpenAccessibility = { showAccessibilityGuide = true },
                     )
+                    }
                 }
             }
 
-            // Soft Rounded Bottom Navigation
+            // Android-friendly Material 3 Bottom Navigation Bar (48dp+ thumb targets, clear labels)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Row(
                     modifier = Modifier
+                        .widthIn(max = 520.dp)
                         .fillMaxWidth()
-                        .clip(CircleShape)
-                        .background(ObsidianColors.SurfaceElevated.copy(alpha = 0.96f))
-                        .border(1.dp, ObsidianColors.Border, CircleShape)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(ObsidianColors.SurfaceElevated.copy(alpha = 0.97f))
+                        .border(1.dp, ObsidianColors.Border, RoundedCornerShape(26.dp))
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AppTab.entries.forEach { tab ->
@@ -534,19 +542,25 @@ private fun TinyFlowApp(
                             if (active) Color(0xFF38BDF8) else ObsidianColors.TextMuted,
                             label = "navTint",
                         )
-                        Row(
+                        Column(
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .weight(1f)
+                                .clip(RoundedCornerShape(20.dp))
                                 .background(bgColor)
                                 .clickable { selectedTab = tab }
-                                .padding(horizontal = 13.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
                         ) {
-                            Icon(tab.icon, tab.label, tint = tint, modifier = Modifier.size(19.dp))
-                            if (active) {
-                                Spacer(Modifier.width(6.dp))
-                                Text(tab.label, color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
+                            Icon(tab.icon, tab.label, tint = tint, modifier = Modifier.size(21.dp))
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = tab.label,
+                                color = tint,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
                         }
                     }
                 }
@@ -676,6 +690,10 @@ private fun HomeScreen(
                 StatPill("Words Typed", totalWords.toString(), Color(0xFF38BDF8), Modifier.weight(1f))
                 StatPill("Notes", dictations.size.toString(), ObsidianColors.Indigo, Modifier.weight(1f))
             }
+        }
+
+        item {
+            VoiceCommandsGuideCard()
         }
 
         item {
@@ -902,7 +920,74 @@ private fun VoiceHeroCard(
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
+        } else {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = if (isRecording) "Say \"full stop\", \"in bracket note\", or \"name at gmail dot com\""
+                else "Tap the pill to try spoken punctuation, brackets & emails",
+                style = MaterialTheme.typography.bodySmall,
+                color = ObsidianColors.TextMuted,
+            )
         }
+    }
+}
+
+@Composable
+private fun VoiceCommandsGuideCard() {
+    var expanded by remember { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(ObsidianColors.Surface)
+            .border(1.dp, ObsidianColors.Border, RoundedCornerShape(20.dp))
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Spoken Symbols & Email Guide", style = MaterialTheme.typography.titleMedium, fontSize = 14.5.sp, color = Color(0xFF38BDF8))
+                Text(
+                    if (expanded) "Say these naturally while dictating" else "Tap to see commands for . ! ? ( ) [ ] { } & emails",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Icon(
+                if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                contentDescription = if (expanded) "Collapse" else "Expand",
+                tint = ObsidianColors.TextSecondary,
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier.padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GuideRow("Punctuation", "\"full stop\" → .  ·  \"comma\" → ,  ·  \"question mark\" → ?  ·  \"exclamation mark\" → !  ·  \"colon / semicolon\" → : ;")
+                GuideRow("Brackets & Quotes", "\"in bracket urgent\" → (urgent)  ·  \"open … close square bracket\" → […]  ·  \"curly bracket\" → {…}  ·  \"in quotes hi\" → \"hi\"")
+                GuideRow("Email & URLs", "\"john dot doe at gmail dot com\" → john.doe@gmail.com  ·  \"www dot github dot com slash you\" → www.github.com/you")
+                GuideRow("Numbers & Layout", "\"50 percent\" → 50%  ·  \"500 rupees\" → ₹500  ·  \"hashtag news\" → #news  ·  \"new line\" / \"new paragraph\"")
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuideRow(title: String, examples: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(ObsidianColors.SurfaceElevated)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ObsidianColors.TextPrimary)
+        Spacer(Modifier.height(2.dp))
+        Text(examples, fontSize = 11.5.sp, lineHeight = 16.sp, color = ObsidianColors.TextSecondary)
     }
 }
 
@@ -912,6 +997,8 @@ private fun TranscriptCard(
     onCopy: (String) -> Unit,
     onDelete: () -> Unit,
 ) {
+    var showRaw by remember { mutableStateOf(false) }
+    val hasDiff = entry.rawText.isNotBlank() && entry.rawText.trim() != entry.refinedText.trim()
     val dateText = remember(entry.createdAtMillis) {
         SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()).format(Date(entry.createdAtMillis))
     }
@@ -931,18 +1018,33 @@ private fun TranscriptCard(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 BadgeChip(entry.styleName, ObsidianColors.Indigo)
                 Text(dateText, style = MaterialTheme.typography.bodySmall)
+                if (hasDiff) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(ObsidianColors.SurfaceHighest)
+                            .clickable { showRaw = !showRaw }
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(if (showRaw) "Refined" else "Raw", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF38BDF8))
+                    }
+                }
             }
             Row {
-                IconButton(onClick = { onCopy(entry.refinedText) }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.ContentCopy, "Copy", tint = ObsidianColors.TextSecondary, modifier = Modifier.size(16.dp))
+                IconButton(onClick = { onCopy(entry.refinedText) }, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Rounded.ContentCopy, "Copy", tint = ObsidianColors.TextSecondary, modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.DeleteOutline, "Delete", tint = ObsidianColors.TextMuted, modifier = Modifier.size(16.dp))
+                IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Rounded.DeleteOutline, "Delete", tint = ObsidianColors.TextMuted, modifier = Modifier.size(18.dp))
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(entry.refinedText, style = MaterialTheme.typography.bodyMedium, color = ObsidianColors.TextPrimary)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = if (showRaw) entry.rawText else entry.refinedText,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (showRaw) ObsidianColors.TextSecondary else ObsidianColors.TextPrimary,
+        )
     }
 }
 
@@ -1281,10 +1383,10 @@ private fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                ToggleRow("Auto-punctuation", prefsState.autoPunctuation, onSetAutoPunctuation)
-                ToggleRow("Smart corrections & lists", prefsState.smartFormatting, onSetSmartFormatting)
-                ToggleRow("Auto-split paragraphs", prefsState.tinyParEnabled, onSetTinyPar)
-                ToggleRow("Vibration feedback", prefsState.hapticsEnabled, onSetHaptics)
+                ToggleRow("Auto-punctuation", "Adds capitals & ending punctuation automatically", prefsState.autoPunctuation, onSetAutoPunctuation)
+                ToggleRow("Spoken symbols, brackets & emails", "Turns 'full stop', 'in bracket', and emails into real symbols", prefsState.smartFormatting, onSetSmartFormatting)
+                ToggleRow("Auto-split paragraphs", "Breaks long notes into readable paragraphs", prefsState.tinyParEnabled, onSetTinyPar)
+                ToggleRow("Vibration feedback", "Gentle tap when starting and stopping", prefsState.hapticsEnabled, onSetHaptics)
             }
         }
 
@@ -1297,7 +1399,7 @@ private fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (CursorBridge.supportsAccessibility) {
-                    ToggleRow("Only show when cursor is active", prefsState.onlyShowOnCursor, onSetOnlyOnCursor)
+                    ToggleRow("Only show when cursor is active", "Hides the button when you aren't typing in a text box", prefsState.onlyShowOnCursor, onSetOnlyOnCursor)
                 }
                 Text("Button opacity: ${prefsState.barOpacity}%", style = MaterialTheme.typography.bodySmall)
                 Slider(
@@ -1359,13 +1461,21 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun ToggleRow(label: String, subtitle: String? = null, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onChange(!checked) }
+            .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            if (subtitle != null) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = ObsidianColors.TextMuted)
+            }
+        }
         Switch(
             checked = checked,
             onCheckedChange = onChange,
