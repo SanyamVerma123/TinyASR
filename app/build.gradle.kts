@@ -13,8 +13,8 @@ android {
         applicationId = "com.tinyflow.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "2.6.0"
+        versionCode = 10
+        versionName = "2.7.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

@@ -2,6 +2,8 @@
 build/
 app/build/
 app/src/main/jniLibs/
+desktop/node_modules/
+desktop/native/*.exe
 local.properties
 .idea/
 *.iml

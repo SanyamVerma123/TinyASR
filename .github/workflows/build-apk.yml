@@ -103,8 +103,8 @@ jobs:
       - name: Publish GitHub Release APKs
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: "v2.6.${{ github.run_number }}"
-          name: "TinyFlow v2.6.${{ github.run_number }} (Exact VoiceInput Pill + Fly-to-Cursor · Dual APKs)"
+          tag_name: "v2.7.${{ github.run_number }}"
+          name: "TinyFlow v2.7.${{ github.run_number }} (Exact VoiceInput + Converging Orbs · Dual APKs)"
           body: |
             Automated build of **TinyFlow** powered by Telegram's official **TinyASR v10** engine.
 

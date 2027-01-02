@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>TinyFlow Desktop</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0A0D12; color: #F1F5F9;
+    font-family: "Inter", "Segoe UI", system-ui, sans-serif;
+    padding: 20px; font-size: 14px;
+  }
+  .header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+  .logo {
+    width: 38px; height: 38px; border-radius: 9999px;
+    background: linear-gradient(135deg, #38BDF8, #818CF8);
+    display: flex; align-items: center; justify-content: center;
+  }
+  h1 { font-size: 19px; font-weight: 700; }
+  .sub { color: #94A3B8; font-size: 12px; }
+  .card {
+    background: #10151D; border: 1px solid #232E40; border-radius: 16px;
+    padding: 14px; margin-bottom: 12px;
+  }
+  .card h2 { font-size: 13px; color: #38BDF8; margin-bottom: 10px; font-weight: 600; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+  button, .chip {
+    background: #161D28; color: #E2E8F0; border: 1px solid #232E40;
+    border-radius: 9999px; padding: 7px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  }
+  button.active, .chip.active { background: #38BDF8; color: #041016; border-color: #38BDF8; }
+  .prog { height: 6px; background: #1E2634; border-radius: 9999px; overflow: hidden; margin-top: 8px; display: none; }
+  .prog > div { height: 100%; background: #38BDF8; width: 0%; transition: width 0.15s; }
+  .hist-item {
+    background: #161D28; border: 1px solid #232E40; border-radius: 12px;
+    padding: 10px 12px; margin-bottom: 8px;
+  }
+  .hist-meta { font-size: 11px; color: #64748B; margin-bottom: 4px; display: flex; justify-content: space-between; }
+  .hist-text { font-size: 13px; line-height: 1.45; }
+  label.toggle { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; cursor: pointer; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="logo">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#061018" stroke-width="2.2" stroke-linecap="round">
+        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+        <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+        <line x1="12" x2="12" y1="19" y2="22"/>
+      </svg>
+    </div>
+    <div>
+      <h1>TinyFlow Desktop</h1>
+      <div class="sub">Click any text box &amp; press <b>Alt</b> to speak — types directly at your cursor</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Language (Telegram TinyASR Offline)</h2>
+    <div class="row" style="justify-content:flex-start">
+      <button id="langEn" onclick="pickLang('en')">English</button>
+      <button id="langHi" onclick="pickLang('hi')">Hindi</button>
+      <button id="dlHi" onclick="download('hi-mr-ur.tzf')">Download Hindi</button>
+    </div>
+    <div class="sub" id="dlStatus" style="margin-top:8px">Checking models…</div>
+    <div class="prog" id="dlProg"><div id="dlBar"></div></div>
+  </div>
+
+  <div class="card">
+    <h2>Writing Style &amp; Behavior</h2>
+    <div class="row" style="justify-content:flex-start; margin-bottom:8px">
+      <button class="styleBtn" data-s="clean" onclick="pickStyle('clean')">Clean</button>
+      <button class="styleBtn" data-s="email" onclick="pickStyle('email')">Email</button>
+      <button class="styleBtn" data-s="bullet" onclick="pickStyle('bullet')">Bullets</button>
+      <button class="styleBtn" data-s="raw" onclick="pickStyle('raw')">Exact</button>
+    </div>
+    <label class="toggle"><span>Auto-grammar correction</span><input type="checkbox" id="chkGrammar" onchange="saveToggles()" /></label>
+    <label class="toggle"><span>Only show button on active cursor</span><input type="checkbox" id="chkCursor" onchange="saveToggles()" /></label>
+  </div>
+
+  <div class="card">
+    <div class="row" style="margin-bottom:8px">
+      <h2 style="margin:0">Recent Notes</h2>
+      <button onclick="clearHist()" style="padding:4px 10px; font-size:11px">Clear</button>
+    </div>
+    <div id="hist"></div>
+  </div>
+
+<script>
+let cfg = {};
+async function refresh() {
+  cfg = await window.tinyflow.getConfig();
+  document.getElementById("langEn").className = cfg.lang === "en" ? "active" : "";
+  document.getElementById("langHi").className = cfg.lang === "hi" ? "active" : "";
+  document.querySelectorAll(".styleBtn").forEach((b) => {
+    b.className = "styleBtn" + (b.dataset.s === cfg.style ? " active" : "");
+  });
+  document.getElementById("chkGrammar").checked = !!cfg.autoGrammar;
+  document.getElementById("chkCursor").checked = !!cfg.onlyShowOnCursor;
+
+  const st = await window.tinyflow.getModelStatus();
+  const enReady = st["en-ru-uk.tzf"] && st["silero_vad.onnx"];
+  const hiReady = st["hi-mr-ur.tzf"] && st["silero_vad.onnx"];
+  document.getElementById("dlHi").style.display = hiReady ? "none" : "inline-block";
+  document.getElementById("dlStatus").textContent =
+    enReady ? "English ready offline ✓" + (hiReady ? " · Hindi ready offline ✓" : "") : "Downloading English model…";
+  renderHistory(await window.tinyflow.getHistory());
+}
+
+function renderHistory(items) {
+  const el = document.getElementById("hist");
+  if (!items || !items.length) {
+    el.innerHTML = `<div class="sub">Your spoken notes will appear here.</div>`;
+    return;
+  }
+  el.innerHTML = items.slice(0, 12).map((h) => `
+    <div class="hist-item">
+      <div class="hist-meta"><span>${h.lang.toUpperCase()} · ${h.style}</span><span>${new Date(h.at).toLocaleTimeString()}</span></div>
+      <div class="hist-text">${h.text.replace(/</g, "&lt;")}</div>
+    </div>
+  `).join("");
+}
+
+async function pickLang(l) {
+  await window.tinyflow.setConfig({ lang: l });
+  refresh();
+}
+async function pickStyle(s) {
+  await window.tinyflow.setConfig({ style: s });
+  refresh();
+}
+async function saveToggles() {
+  await window.tinyflow.setConfig({
+    autoGrammar: document.getElementById("chkGrammar").checked,
+    onlyShowOnCursor: document.getElementById("chkCursor").checked,
+  });
+}
+async function download(pack) {
+  document.getElementById("dlProg").style.display = "block";
+  await window.tinyflow.downloadPack(pack);
+}
+async function clearHist() {
+  renderHistory(await window.tinyflow.clearHistory());
+}
+
+window.tinyflow.onDownloadProgress((d) => {
+  document.getElementById("dlProg").style.display = "block";
+  document.getElementById("dlBar").style.width = Math.round(d.progress * 100) + "%";
+  document.getElementById("dlStatus").textContent = `Downloading ${d.file} · ${Math.round(d.progress * 100)}%`;
+});
+window.tinyflow.onDownloadDone(() => {
+  document.getElementById("dlProg").style.display = "none";
+  refresh();
+});
+window.tinyflow.onDownloadError((e) => {
+  document.getElementById("dlStatus").textContent = "Download error: " + e.message;
+});
+window.tinyflow.onHistoryUpdated(renderHistory);
+
+refresh();
+</script>
+</body>
+</html>

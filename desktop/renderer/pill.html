@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body {
+    width: 100%; height: 100%;
+    overflow: hidden;
+    background: transparent;
+    display: flex; align-items: center; justify-content: center;
+    font-family: "Inter", "Segoe UI", system-ui, sans-serif;
+  }
+
+  /* Ambient breathing glow orbs behind the pill (only visible while listening / refining) */
+  .orb-wrap {
+    position: relative;
+    display: flex; align-items: center; justify-content: center;
+    width: 100%; height: 100%;
+  }
+  .ambient-orb {
+    position: absolute;
+    border-radius: 9999px;
+    filter: blur(8px);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.35s ease;
+  }
+  .orb-wrap.listening .ambient-orb,
+  .orb-wrap.refining .ambient-orb { opacity: 0.72; }
+
+  .orb-1 {
+    width: 24px; height: 24px;
+    background: radial-gradient(circle, rgba(56,189,248,0.9), rgba(56,189,248,0));
+    animation: orbitA 2.8s ease-in-out infinite;
+  }
+  .orb-2 {
+    width: 20px; height: 20px;
+    background: radial-gradient(circle, rgba(129,140,248,0.9), rgba(129,140,248,0));
+    animation: orbitB 3.2s ease-in-out infinite;
+  }
+  @keyframes orbitA {
+    0%, 100% { transform: translate(-24px, -6px) scale(0.85); }
+    50%      { transform: translate(26px, 6px) scale(1.15); }
+  }
+  @keyframes orbitB {
+    0%, 100% { transform: translate(22px, -5px) scale(1.1); }
+    50%      { transform: translate(-22px, 5px) scale(0.8); }
+  }
+
+  /* Exact @molecule-lab-rushil/voice-input Pill */
+  .pill {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px;
+    height: 42px;
+    border-radius: 9999px;
+    background: rgba(15, 20, 30, 0.94);
+    border: 1.25px solid rgba(148, 163, 184, 0.52);
+    cursor: pointer;
+    transition: border-color 0.25s ease, box-shadow 0.25s ease, width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+    backdrop-filter: blur(14px);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  }
+  .orb-wrap.listening .pill {
+    border-color: #38BDF8;
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.35), 0 6px 20px rgba(0, 0, 0, 0.5);
+  }
+  .orb-wrap.refining .pill {
+    border-color: #818CF8;
+    box-shadow: 0 0 18px rgba(129, 140, 248, 0.35);
+  }
+  .orb-wrap.done .pill {
+    border-color: #34D399;
+    box-shadow: 0 0 16px rgba(52, 211, 153, 0.4);
+  }
+
+  /* h-6 w-6 icon slot */
+  .icon-slot {
+    width: 24px; height: 24px;
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+
+  /* EXACT w-4 h-4 bg-primary rounded-sm, rotate: [0, 180, 360], duration: 2s, easeInOut */
+  .rotating-square {
+    width: 16px; height: 16px;
+    border-radius: 3px;
+    background: #38BDF8;
+    animation: squareSpin 2s infinite;
+  }
+  @keyframes squareSpin {
+    0%   { transform: rotate(0deg);   animation-timing-function: ease-in-out; }
+    50%  { transform: rotate(180deg); animation-timing-function: ease-in-out; }
+    100% { transform: rotate(360deg); }
+  }
+
+  /* Refining circular spinner */
+  .spinner {
+    width: 16px; height: 16px;
+    border-radius: 9999px;
+    border: 2.2px solid rgba(56, 189, 248, 0.2);
+    border-top-color: #38BDF8;
+    animation: spinCircle 0.75s linear infinite;
+  }
+  @keyframes spinCircle {
+    to { transform: rotate(360deg); }
+  }
+
+  /* Expanding panel (AnimatePresence opacity/width/marginLeft: 0 -> auto/8px) */
+  .expand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: 8px;
+    overflow: hidden;
+    white-space: nowrap;
+    opacity: 1;
+    transition: opacity 0.3s ease;
+  }
+  .expand.hidden { display: none; opacity: 0; }
+
+  /* EXACT 12 frequency bars: w-0.5 (2px), gap-0.5 (2px), rounded-full */
+  .bars {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    height: 18px;
+  }
+  .bar {
+    width: 2px;
+    height: 2px;
+    border-radius: 9999px;
+    background: #38BDF8;
+    transition: height 0.08s ease;
+  }
+
+  .timer {
+    font-size: 12px;
+    color: #94A3B8;
+    width: 40px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .status-label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #E0F2FE;
+    padding-right: 4px;
+  }
+</style>
+</head>
+<body>
+<div class="orb-wrap idle" id="wrap">
+  <div class="ambient-orb orb-1"></div>
+  <div class="ambient-orb orb-2"></div>
+
+  <div class="pill" id="pill" title="Click or press Alt on any text box to speak">
+    <div class="icon-slot" id="iconSlot">
+      <!-- lucide-react Mic -->
+      <svg id="micIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#F1F5F9" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+        <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+        <line x1="12" x2="12" y1="19" y2="22"/>
+      </svg>
+      <div id="rotSquare" class="rotating-square" style="display:none"></div>
+      <div id="spinner" class="spinner" style="display:none"></div>
+    </div>
+
+    <div class="expand hidden" id="listenPanel">
+      <div class="bars" id="bars"></div>
+      <div class="timer" id="timer">00:00</div>
+    </div>
+
+    <div class="expand hidden" id="refinePanel">
+      <div class="status-label">Refining</div>
+    </div>
+  </div>
+</div>
+
+<script src="refiner.js"></script>
+<script>
+const wrap = document.getElementById("wrap");
+const pill = document.getElementById("pill");
+const micIcon = document.getElementById("micIcon");
+const rotSquare = document.getElementById("rotSquare");
+const spinner = document.getElementById("spinner");
+const listenPanel = document.getElementById("listenPanel");
+const refinePanel = document.getElementById("refinePanel");
+const barsEl = document.getElementById("bars");
+const timerEl = document.getElementById("timer");
+
+// EXACT 12 independent keyframe bars matching @molecule-lab-rushil/voice-input:
+// height: [2, 3 + rand * 10, 3 + rand * 5, 2], duration: 1s, delay: i * 0.05s, easeInOut
+const barNodes = [];
+const barSpecs = [];
+for (let i = 0; i < 12; i++) {
+  const b = document.createElement("div");
+  b.className = "bar";
+  barsEl.appendChild(b);
+  barNodes.push(b);
+  barSpecs.push({
+    h1: 3 + Math.random() * 10,
+    h2: 3 + Math.random() * 5,
+    delay: i * 0.05,
+  });
+}
+
+function easeInOut(t) {
+  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+
+let state = "idle";
+let startTimeMs = 0;
+let timerInterval = null;
+let animRaf = null;
+let liveAmp = 0;
+let config = { lang: "en", style: "clean", autoGrammar: true };
+
+// Independent 4-keyframe bounce loop for all 12 bars
+function animateBars(now) {
+  if (state !== "listening") return;
+  const elapsed = (now - startTimeMs) / 1000;
+  const boost = 0.55 + Math.min(1, liveAmp) * 0.85;
+  for (let i = 0; i < 12; i++) {
+    const sp = barSpecs[i];
+    const t = elapsed - sp.delay;
+    let h = 2;
+    if (t >= 0) {
+      const cycle = t % 1.0; // duration: 1s
+      if (cycle < 1 / 3) {
+        h = 2 + (sp.h1 * boost - 2) * easeInOut(cycle * 3);
+      } else if (cycle < 2 / 3) {
+        h = sp.h1 * boost + (sp.h2 * boost - sp.h1 * boost) * easeInOut((cycle - 1 / 3) * 3);
+      } else {
+        h = sp.h2 * boost + (2 - sp.h2 * boost) * easeInOut((cycle - 2 / 3) * 3);
+      }
+    }
+    barNodes[i].style.height = Math.max(2, Math.min(18, h)).toFixed(1) + "px";
+  }
+  animRaf = requestAnimationFrame(animateBars);
+}
+
+function setUiState(next) {
+  state = next;
+  wrap.className = "orb-wrap " + next;
+  micIcon.style.display = next === "idle" ? "block" : "none";
+  rotSquare.style.display = next === "listening" ? "block" : "none";
+  spinner.style.display = next === "refining" ? "block" : "none";
+  listenPanel.className = next === "listening" ? "expand" : "expand hidden";
+  refinePanel.className = next === "refining" ? "expand" : "expand hidden";
+  window.tinyflow.setPillState(next);
+
+  clearInterval(timerInterval);
+  cancelAnimationFrame(animRaf);
+
+  if (next === "listening") {
+    startTimeMs = performance.now();
+    let secs = 0;
+    timerEl.textContent = "00:00";
+    timerInterval = setInterval(() => {
+      secs++;
+      const m = String(Math.floor(secs / 60)).padStart(2, "0");
+      const s = String(secs % 60).padStart(2, "0");
+      timerEl.textContent = `${m}:${s}`;
+    }, 1000);
+    animRaf = requestAnimationFrame(animateBars);
+  }
+}
+
+// Dragging along left/right edges
+let isDown = false, moved = false, startX = 0, startY = 0;
+pill.addEventListener("mousedown", (e) => {
+  isDown = true; moved = false;
+  startX = e.screenX; startY = e.screenY;
+});
+window.addEventListener("mousemove", (e) => {
+  if (!isDown) return;
+  if (Math.hypot(e.screenX - startX, e.screenY - startY) > 6) moved = true;
+});
+window.addEventListener("mouseup", (e) => {
+  if (!isDown) return;
+  isDown = false;
+  if (moved) {
+    window.tinyflow.pillDragEnd(e.screenX, e.screenY);
+  } else {
+    toggleDictation();
+  }
+});
+
+// ==================== Official TinyASR v10 WASM Engine ====================
+let worker = null;
+let loadedPacks = new Set();
+let committed = [];
+let partial = "";
+let stopResolver = null;
+let audioCtx = null;
+let mediaStream = null;
+let processor = null;
+
+function joinWords(words) {
+  let out = "";
+  for (const w of words) {
+    if (!w || !w.text) continue;
+    if (out && !w.join && !/\s$/.test(out) && !w.text.startsWith("\n")) out += " ";
+    out += w.text;
+  }
+  return out;
+}
+
+async function initAsrWorker() {
+  if (worker) return true;
+  const vadBuf = await window.tinyflow.readModel("silero_vad.onnx");
+  const paraBuf = await window.tinyflow.readModel("tinypar.tpar");
+  if (!vadBuf) return false;
+
+  const wasmBuf = (await window.tinyflow.readWasm("tinyasr-relaxed.wasm"))
+    || (await window.tinyflow.readWasm("tinyasr.wasm"));
+  if (!wasmBuf) return false;
+
+  worker = new Worker("asr-worker.js");
+  return new Promise((resolve) => {
+    worker.onmessage = (ev) => {
+      const m = ev.data;
+      if (m.type === "ready") resolve(true);
+      else if (m.type === "loaded") loadedPacks.add(m.file);
+      else if (m.type === "events") {
+        if (m.reset) { committed = []; partial = ""; }
+        for (const e of m.ev || []) {
+          if (e.type === "commit") { committed.push(...(e.words || [])); partial = ""; }
+          else if (e.type === "replace") { committed = [...(e.words || [])]; partial = ""; }
+          else if (e.type === "partial") {
+            partial = [joinWords(e.open || []), joinWords(e.tail || [])].filter(Boolean).join(" ");
+          }
+        }
+      } else if (m.type === "stopped" && stopResolver) {
+        stopResolver(); stopResolver = null;
+      } else if (m.type === "error") {
+        console.error("TinyASR error:", m.message);
+        resolve(false);
+      }
+    };
+    worker.postMessage({ type: "init", wasm: wasmBuf.buffer.slice(0), vad: vadBuf.buffer.slice(0), para: paraBuf ? paraBuf.buffer.slice(0) : null });
+  });
+}
+
+function packForLang(lang) {
+  return lang === "hi" || lang === "mr" || lang === "ur" ? "hi-mr-ur.tzf" : "en-ru-uk.tzf";
+}
+
+async function ensurePackLoaded(lang) {
+  const ok = await initAsrWorker();
+  if (!ok) return null;
+  const pack = packForLang(lang);
+  if (loadedPacks.has(pack)) return pack;
+  const buf = await window.tinyflow.readModel(pack);
+  if (!buf) return null;
+  await new Promise((resolve) => {
+    const prev = worker.onmessage;
+    worker.onmessage = (ev) => {
+      prev(ev);
+      if (ev.data.type === "loaded" && ev.data.file === pack) {
+        worker.onmessage = prev;
+        resolve();
+      }
+    };
+    worker.postMessage({ type: "model", file: pack, buf: buf.buffer.slice(0) });
+  });
+  return pack;
+}
+
+async function startDictation() {
+  committed = []; partial = ""; liveAmp = 0;
+  const pack = await ensurePackLoaded(config.lang);
+  if (!pack) {
+    window.tinyflow.openHub();
+    return;
+  }
+
+  worker.postMessage({ type: "start", file: pack, lang: config.lang });
+
+  mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  audioCtx = new AudioContext({ sampleRate: 16000 });
+  const src = audioCtx.createMediaStreamSource(mediaStream);
+  processor = audioCtx.createScriptProcessor(2048, 1, 1);
+  processor.onaudioprocess = (e) => {
+    if (state !== "listening") return;
+    const ch = e.inputBuffer.getChannelData(0);
+    let sum = 0;
+    for (let i = 0; i < ch.length; i++) sum += ch[i] * ch[i];
+    liveAmp = Math.sqrt(sum / ch.length) * 6.5;
+    const copy = new Float32Array(ch.length);
+    copy.set(ch);
+    worker.postMessage({ type: "audio", x: copy }, [copy.buffer]);
+  };
+  src.connect(processor);
+  processor.connect(audioCtx.destination);
+  setUiState("listening");
+}
+
+async function stopAndRefine() {
+  setUiState("refining");
+  try { processor?.disconnect(); } catch {}
+  try { mediaStream?.getTracks().forEach((t) => t.stop()); } catch {}
+  try { await audioCtx?.close(); } catch {}
+  processor = null; mediaStream = null; audioCtx = null;
+  liveAmp = 0;
+
+  await new Promise((resolve) => {
+    stopResolver = resolve;
+    worker.postMessage({ type: "stop" });
+    setTimeout(resolve, 4000);
+  });
+
+  const raw = (joinWords(committed) || partial).trim();
+  const refined = window.TinyFlowRefiner.refine(raw, config.style, config.autoGrammar);
+
+  if (refined) {
+    await window.tinyflow.deliverText({ text: refined, rawText: raw, lang: config.lang, style: config.style });
+    setUiState("done");
+    setTimeout(() => setUiState("idle"), 420);
+  } else {
+    setUiState("idle");
+  }
+}
+
+async function toggleDictation() {
+  if (state === "idle") await startDictation();
+  else if (state === "listening") await stopAndRefine();
+}
+
+(async () => {
+  config = await window.tinyflow.getConfig();
+  window.tinyflow.onConfigChanged((c) => { config = c; });
+  window.tinyflow.onHotkeyToggle(() => toggleDictation());
+  window.tinyflow.onModelsUpdated(() => { loadedPacks.clear(); });
+})();
+</script>
+</body>
+</html>

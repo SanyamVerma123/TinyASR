@@ -757,18 +757,28 @@ private fun VoiceHeroCard(
     }
 
     val inf = rememberInfiniteTransition(label = "voiceInput")
-    val spin by inf.animateFloat(
+    val spinRaw by inf.animateFloat(
         initialValue = 0f,
-        targetValue = 360f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing), RepeatMode.Restart),
         label = "spin",
     )
+    // Exact [0, 180, 360] per-half-turn easeInOut matching @molecule-lab-rushil/voice-input
+    val spin = if (spinRaw < 0.5f) {
+        val t = spinRaw * 2f
+        180f * (if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f) * (-2f * t + 2f) / 2f)
+    } else {
+        val t = (spinRaw - 0.5f) * 2f
+        180f + 180f * (if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f) * (-2f * t + 2f) / 2f)
+    }
     val wavePhase by inf.animateFloat(
         initialValue = 0f,
-        targetValue = 6.283f,
-        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1000, easing = LinearEasing), RepeatMode.Restart),
         label = "wave",
     )
+    val barH1 = remember { FloatArray(12) { 3f + kotlin.random.Random.nextFloat() * 10f } }
+    val barH2 = remember { FloatArray(12) { 3f + kotlin.random.Random.nextFloat() * 5f } }
 
     Column(
         modifier = Modifier
@@ -835,19 +845,37 @@ private fun VoiceHeroCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // 12-bar frequency animation
+                    // 12 independent [2, 3+r1*10, 3+r2*5, 2] keyframe bars (delay = i*0.05s, dur = 1s)
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val baseAmp = amplitude.coerceAtLeast(0.24f)
+                        val boost = 0.55f + 0.85f * amplitude.coerceIn(0f, 1f)
                         for (i in 0 until 12) {
-                            val w = (0.35f + 0.65f * abs(sin(wavePhase + i * 0.55f)))
-                            val hDp = (3f + 15f * baseAmp * w).dp
+                            val cyc = ((wavePhase - i * 0.05f) % 1f + 1f) % 1f
+                            val h1 = barH1[i] * boost
+                            val h2 = barH2[i] * boost
+                            val hVal = when {
+                                cyc < 1f / 3f -> {
+                                    val t = cyc * 3f
+                                    val e = if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f) * (-2f * t + 2f) / 2f
+                                    2f + (h1 - 2f) * e
+                                }
+                                cyc < 2f / 3f -> {
+                                    val t = (cyc - 1f / 3f) * 3f
+                                    val e = if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f) * (-2f * t + 2f) / 2f
+                                    h1 + (h2 - h1) * e
+                                }
+                                else -> {
+                                    val t = (cyc - 2f / 3f) * 3f
+                                    val e = if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f) * (-2f * t + 2f) / 2f
+                                    h2 + (2f - h2) * e
+                                }
+                            }
                             Box(
                                 modifier = Modifier
-                                    .width(2.2.dp)
-                                    .height(hDp)
+                                    .width(2.dp)
+                                    .height(hVal.coerceIn(2f, 18f).dp)
                                     .clip(CircleShape)
                                     .background(Color(0xFF38BDF8))
                             )

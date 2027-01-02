@@ -607,6 +607,10 @@ private class VoiceInputPillView(context: Context) : View(context) {
 
     var state: VoicePillState = VoicePillState.IDLE
         set(value) {
+            if (value == VoicePillState.LISTENING && field != VoicePillState.LISTENING) {
+                listenStartMs = System.currentTimeMillis()
+                barElapsedSec = 0f
+            }
             field = value
             invalidate()
         }
@@ -638,10 +642,29 @@ private class VoiceInputPillView(context: Context) : View(context) {
         }
 
     private var rotPhase = 0f
-    private var barPhase = 0f
+    private var barElapsedSec = 0f
+    private var listenStartMs = 0L
     private val rect = RectF()
     private val sqRect = RectF()
     private val micPath = Path()
+
+    // Exact 12 independent keyframe bars matching @molecule-lab-rushil/voice-input:
+    // height: [2, 3 + Math.random()*10, 3 + Math.random()*5, 2], duration: 1s, delay: i*0.05s
+    private val barH1 = FloatArray(12) { 3f + kotlin.random.Random.nextFloat() * 10f }
+    private val barH2 = FloatArray(12) { 3f + kotlin.random.Random.nextFloat() * 5f }
+
+    private fun easeInOut(t: Float): Float {
+        return if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f) * (-2f * t + 2f) / 2f
+    }
+
+    private fun halfTurnEase(phase: Float): Float {
+        // [0 -> 180 -> 360] with easeInOut on EACH half-turn (2000ms loop)
+        return if (phase < 0.5f) {
+            180f * easeInOut(phase * 2f)
+        } else {
+            180f + 180f * easeInOut((phase - 0.5f) * 2f)
+        }
+    }
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -660,26 +683,27 @@ private class VoiceInputPillView(context: Context) : View(context) {
         typeface = Typeface.DEFAULT_BOLD
     }
 
-    // Exact 2000ms ease-in-out rotation matching motion.div animate={{ rotate: [0,180,360] }}
+    // Exact 2000ms [0, 180, 360] rotation with per-half-turn ease-in-out
     private val rotateAnim = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 2000L
         repeatCount = ValueAnimator.INFINITE
-        interpolator = FastOutSlowInInterpolator()
+        interpolator = LinearInterpolator()
         addUpdateListener {
-            rotPhase = it.animatedValue as Float
+            rotPhase = it.animatedFraction
             if (state == VoicePillState.LISTENING || state == VoicePillState.REFINING) {
                 invalidate()
             }
         }
     }
 
-    // 1000ms wave animator matching the 12-bar frequency animation duration: 1
+    // 1000ms wave clock driving each bar's independent [2, h1, h2, 2] 4-keyframe loop
     private val barAnim = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 1000L
         repeatCount = ValueAnimator.INFINITE
         interpolator = LinearInterpolator()
         addUpdateListener {
-            barPhase = it.animatedFraction
+            if (listenStartMs == 0L) listenStartMs = System.currentTimeMillis()
+            barElapsedSec = (System.currentTimeMillis() - listenStartMs) / 1000f
             if (state == VoicePillState.LISTENING) invalidate()
         }
     }
@@ -741,11 +765,18 @@ private class VoiceInputPillView(context: Context) : View(context) {
             }
 
             VoicePillState.LISTENING -> {
-                // Left 24x24dp slot (p-2 = 8dp padding -> center at 20dp)
+                // Soft breathing ambient glow orbs behind the pill slot while listening
+                val orbShift = sin(rotPhase * Math.PI.toFloat() * 2f) * 14f * d
+                primaryPaint.color = Color.argb(65, 56, 189, 248)
+                canvas.drawCircle(cx - 18f * d + orbShift, cy - 3f * d, 13f * d, primaryPaint)
+                primaryPaint.color = Color.argb(58, 129, 140, 248)
+                canvas.drawCircle(cx + 18f * d - orbShift, cy + 3f * d, 11f * d, primaryPaint)
+
+                // Left 24x24dp slot: w-4 h-4 rounded-sm rotating [0, 180, 360] half-turn easeInOut
                 val slotCx = 22f * d
-                val halfSq = 7.5f * d // ~15-16dp (w-4 h-4)
+                val halfSq = 7.5f * d
                 canvas.save()
-                canvas.rotate(rotPhase * 360f, slotCx, cy)
+                canvas.rotate(halfTurnEase(rotPhase), slotCx, cy)
                 primaryPaint.color = Color.parseColor("#38BDF8")
                 sqRect.set(slotCx - halfSq, cy - halfSq, slotCx + halfSq, cy + halfSq)
                 canvas.drawRoundRect(sqRect, 3.0f * d, 3.0f * d, primaryPaint)
@@ -757,17 +788,28 @@ private class VoiceInputPillView(context: Context) : View(context) {
                     canvas.save()
                     canvas.clipRect(36f * d, 0f, width - 8f * d, height.toFloat())
 
-                    // 12-bar frequency visualizer: w-0.5 (2dp), gap-0.5 (2dp), staggered 50ms delay
+                    // 12 independent [2, 3+r1*10, 3+r2*5, 2] keyframe bars (delay = i*0.05s, dur = 1s)
                     val barCount = 12
                     val barW = 2.0f * d
                     val gap = 2.4f * d
                     var bx = 42f * d
-                    val ampBoost = 0.35f + 0.65f * amplitude.coerceIn(0f, 1f)
+                    val boost = 0.55f + 0.85f * amplitude.coerceIn(0f, 1f)
                     primaryPaint.color = Color.argb(contentAlpha, 56, 189, 248)
                     for (i in 0 until barCount) {
-                        val t = (barPhase + i * 0.05f) % 1f
-                        val s = abs(sin(t * Math.PI.toFloat() * 2f))
-                        val h = (2.5f + 13.5f * s * ampBoost) * d
+                        val t = barElapsedSec - i * 0.05f
+                        val hDp = if (t < 0f) {
+                            2f
+                        } else {
+                            val cyc = t % 1.0f
+                            val h1 = barH1[i] * boost
+                            val h2 = barH2[i] * boost
+                            when {
+                                cyc < 1f / 3f -> 2f + (h1 - 2f) * easeInOut(cyc * 3f)
+                                cyc < 2f / 3f -> h1 + (h2 - h1) * easeInOut((cyc - 1f / 3f) * 3f)
+                                else -> h2 + (2f - h2) * easeInOut((cyc - 2f / 3f) * 3f)
+                            }
+                        }
+                        val h = hDp.coerceIn(2f, 18f) * d
                         canvas.drawRoundRect(bx, cy - h / 2f, bx + barW, cy + h / 2f, barW, barW, primaryPaint)
                         bx += barW + gap
                     }
@@ -851,10 +893,18 @@ private class FlyToCursorView(
         )
     }
 
+    private val orbPalette = arrayOf(
+        intArrayOf(56, 189, 248),  // Sky Cyan
+        intArrayOf(34, 211, 238),  // Electric Cyan
+        intArrayOf(129, 140, 248), // Soft Indigo
+        intArrayOf(167, 139, 250), // Violet
+        intArrayOf(52, 211, 153),  // Emerald
+    )
+
     fun start(onDone: () -> Unit) {
         ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 340L
-            interpolator = DecelerateInterpolator(1.6f)
+            duration = 460L
+            interpolator = LinearInterpolator()
             addUpdateListener {
                 progress = it.animatedFraction
                 invalidate()
@@ -868,48 +918,66 @@ private class FlyToCursorView(
         }
     }
 
+    private fun easeOutCubic(t: Float): Float {
+        val inv = 1f - t
+        return 1f - inv * inv * inv
+    }
+
     override fun onDraw(canvas: Canvas) {
         val d = resources.displayMetrics.density
-        val accent = if (isPaste) Color.parseColor("#34D399") else Color.parseColor("#38BDF8")
-        val indigo = Color.parseColor("#818CF8")
+        val midX = (start.x + end.x) / 2f
+        val midY = (start.y + end.y) / 2f
 
-        // Stage 1 (0.0 -> 0.72): 3 condensed glowing word-streaks flying & merging toward cursor
-        if (progress < 0.78f) {
-            val f = (progress / 0.72f).coerceIn(0f, 1f)
-            val tailT = (f - 0.22f).coerceAtLeast(0f)
-            val head = bezier(f)
-            val tail = bezier(tailT)
+        // 5 distinct glowing orbs converging along curved Bezier arcs straight to the cursor
+        for (i in orbPalette.indices) {
+            val delay = i * 0.045f
+            val rawT = (progress - delay) / 0.72f
+            if (rawT <= 0f || rawT >= 1.05f) continue
+            val t = easeOutCubic(rawT.coerceIn(0f, 1f))
+            val spread = (i - 2) * 52f * d
+            val cPt = PointF(midX + spread * 0.65f, midY - 82f * d - abs(spread) * 0.5f)
 
-            val alpha = ((1f - (progress - 0.55f).coerceAtLeast(0f) / 0.23f) * 235).toInt().coerceIn(0, 235)
+            val u = 1f - t
+            val hx = u * u * start.x + 2 * u * t * cPt.x + t * t * end.x
+            val hy = u * u * start.y + 2 * u * t * cPt.y + t * t * end.y
+            val tt = (t - 0.18f).coerceAtLeast(0f)
+            val ut = 1f - tt
+            val tx = ut * ut * start.x + 2 * ut * tt * cPt.x + tt * tt * end.x
+            val ty = ut * ut * start.y + 2 * ut * tt * cPt.y + tt * tt * end.y
+
+            val rgb = orbPalette[i]
+            val alpha = (1f - ((rawT - 0.72f).coerceAtLeast(0f) / 0.33f)).coerceIn(0f, 1f)
+            val r = rgb[0]; val g = rgb[1]; val b = rgb[2]
+
             streakPaint.shader = LinearGradient(
-                tail.x, tail.y, head.x, head.y,
-                Color.argb(0, 129, 140, 248),
-                Color.argb(alpha, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                tx, ty, hx, hy,
+                Color.argb(0, r, g, b),
+                Color.argb((alpha * 215).toInt(), r, g, b),
                 Shader.TileMode.CLAMP,
             )
-
-            // Main center stream + 2 subtle converging mini-streams
-            for (i in -1..1) {
-                val spread = (1f - f) * 14f * d * i
-                streakPaint.strokeWidth = (if (i == 0) 5.5f else 2.6f) * d * (1f - f * 0.35f)
-                canvas.drawLine(tail.x, tail.y + spread, head.x, head.y + spread * 0.2f, streakPaint)
-            }
+            val baseR = (if (i == 2) 9f else 6.5f) * d
+            streakPaint.strokeWidth = baseR * 0.9f
+            canvas.drawLine(tx, ty, hx, hy, streakPaint)
             streakPaint.shader = null
 
-            // Glowing head orb
-            orbPaint.color = Color.argb(alpha, Color.red(accent), Color.green(accent), Color.blue(accent))
-            canvas.drawCircle(head.x, head.y, (6.5f - f * 1.5f) * d, orbPaint)
-            orbPaint.color = Color.argb((alpha * 0.45f).toInt(), Color.red(indigo), Color.green(indigo), Color.blue(indigo))
-            canvas.drawCircle(head.x, head.y, 12f * d, orbPaint)
+            // Outer glow + bright white orb core
+            orbPaint.color = Color.argb((alpha * 95).toInt(), r, g, b)
+            canvas.drawCircle(hx, hy, baseR * 2.0f, orbPaint)
+            orbPaint.color = Color.argb((alpha * 240).toInt(), r, g, b)
+            canvas.drawCircle(hx, hy, baseR * 0.95f, orbPaint)
+            orbPaint.color = Color.argb((alpha * 255).toInt(), 255, 255, 255)
+            canvas.drawCircle(hx, hy, baseR * 0.4f, orbPaint)
         }
 
-        // Stage 2 (0.62 -> 1.0): Crisp combining ripple burst right at the cursor
+        // Combining emerald/cyan burst right at the cursor
         if (progress > 0.62f) {
-            val rf = ((progress - 0.62f) / 0.38f).coerceIn(0f, 1f)
-            val rAlpha = ((1f - rf) * 230).toInt().coerceIn(0, 230)
-            ripplePaint.color = Color.argb(rAlpha, Color.red(accent), Color.green(accent), Color.blue(accent))
-            ripplePaint.strokeWidth = (3.2f * (1f - rf * 0.6f)) * d
-            canvas.drawCircle(end.x, end.y, (6f + rf * 34f) * d, ripplePaint)
+            val bt = ((progress - 0.62f) / 0.38f).coerceIn(0f, 1f)
+            val bAlpha = ((1f - bt) * 230).toInt().coerceIn(0, 230)
+            orbPaint.color = Color.argb((bAlpha * 0.55f).toInt(), 52, 211, 153)
+            canvas.drawCircle(end.x, end.y, (8f + bt * 30f) * d, orbPaint)
+            ripplePaint.color = Color.argb(bAlpha, 52, 211, 153)
+            ripplePaint.strokeWidth = (2.8f * (1f - bt * 0.6f)) * d
+            canvas.drawCircle(end.x, end.y, (6f + bt * 32f) * d, ripplePaint)
         }
     }
 }

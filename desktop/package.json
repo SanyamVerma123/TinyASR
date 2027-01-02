@@ -1,0 +1,12 @@
+{
+  "name": "tinyflow-desktop",
+  "version": "2.6.0",
+  "description": "TinyFlow Desktop — Alt-activated offline voice dictation with Telegram TinyASR v10, exact VoiceInput + orb animation, and direct cursor typing",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "dependencies": {
+    "electron": "^35.0.0"
+  }
+}

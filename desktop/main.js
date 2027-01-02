@@ -1,0 +1,449 @@
+const { app, BrowserWindow, ipcMain, screen, Tray, Menu, nativeImage } = require("electron");
+const path = require("path");
+const fs = require("fs");
+const https = require("https");
+const http = require("http");
+const zlib = require("zlib");
+const { spawn } = require("child_process");
+
+const MODELS_DIR = path.join(app.getPath("userData"), "models");
+const CONFIG_PATH = path.join(app.getPath("userData"), "config.json");
+const HISTORY_PATH = path.join(app.getPath("userData"), "history.json");
+const HOOK_EXE = path.join(__dirname, "native", "TinyFlowHook.exe");
+const WASM_DIR = path.join(__dirname, "wasm");
+
+fs.mkdirSync(MODELS_DIR, { recursive: true });
+
+const MODEL_URLS = {
+  "silero_vad.onnx": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz",
+  "tinypar.tpar": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/tinypar.tpar.gz",
+  "en-ru-uk.tzf": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/en-ru-uk.tzf.gz",
+  "hi-mr-ur.tzf": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/hi-mr-ur.tzf.gz",
+};
+
+const DEFAULT_CONFIG = {
+  lang: "en",
+  style: "clean",
+  autoGrammar: true,
+  dockSide: "right",
+  yFraction: 0.55,
+  onlyShowOnCursor: true,
+};
+
+function readJson(p, fallback) {
+  try {
+    if (fs.existsSync(p)) return { ...fallback, ...JSON.parse(fs.readFileSync(p, "utf8")) };
+  } catch {}
+  return fallback;
+}
+function writeJson(p, data) {
+  try {
+    fs.writeFileSync(p, JSON.stringify(data, null, 2), "utf8");
+  } catch {}
+}
+
+let config = readJson(CONFIG_PATH, DEFAULT_CONFIG);
+let history = [];
+try {
+  if (fs.existsSync(HISTORY_PATH)) history = JSON.parse(fs.readFileSync(HISTORY_PATH, "utf8"));
+} catch {}
+
+let pillWin = null;
+let orbsWin = null;
+let hubWin = null;
+let tray = null;
+let hookProc = null;
+
+let cursorState = { active: false, caretX: -1, caretY: -1 };
+let pillState = "idle"; // idle | listening | refining | done
+let downloading = false;
+
+const PILL_IDLE_W = 56;
+const PILL_LISTEN_W = 192;
+const PILL_REFINE_W = 132;
+const PILL_H = 56;
+
+function sendHook(obj) {
+  if (hookProc && hookProc.stdin && !hookProc.stdin.destroyed) {
+    hookProc.stdin.write(JSON.stringify(obj) + "\n");
+  }
+}
+
+function getPillTargetBounds(state) {
+  const disp = screen.getPrimaryDisplay();
+  const { width: sw, height: sh } = disp.workArea;
+  const w = state === "listening" ? PILL_LISTEN_W : state === "refining" ? PILL_REFINE_W : PILL_IDLE_W;
+  const h = PILL_H;
+  const pad = 16;
+  const x = config.dockSide === "right" ? sw - w - pad : pad;
+  const y = Math.round(Math.max(40, Math.min(sh - h - 40, sh * config.yFraction)));
+  return { x, y, width: w, height: h };
+}
+
+function updatePillVisibility() {
+  if (!pillWin || pillWin.isDestroyed()) return;
+  const show = pillState !== "idle" || !config.onlyShowOnCursor || cursorState.active;
+  if (show) {
+    if (!pillWin.isVisible()) pillWin.showInactive();
+  } else {
+    if (pillWin.isVisible()) pillWin.hide();
+  }
+}
+
+function resizePill(state) {
+  pillState = state;
+  if (!pillWin || pillWin.isDestroyed()) return;
+  const b = getPillTargetBounds(state);
+  pillWin.setBounds(b, false);
+  updatePillVisibility();
+}
+
+function createTrayIcon() {
+  // Simple crisp cyan circle tray icon (16x16 PNG via SVG data URL not needed; use raw bitmap)
+  const size = 16;
+  const buf = Buffer.alloc(size * size * 4);
+  const cx = size / 2 - 0.5;
+  const cy = size / 2 - 0.5;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dist = Math.hypot(x - cx, y - cy);
+      const i = (y * size + x) * 4;
+      if (dist <= 6.8) {
+        buf[i] = 248;     // B (#38BDF8)
+        buf[i + 1] = 189; // G
+        buf[i + 2] = 56;  // R
+        buf[i + 3] = 255; // A
+      }
+      if (dist <= 3.0) {
+        buf[i] = 255;
+        buf[i + 1] = 255;
+        buf[i + 2] = 255;
+        buf[i + 3] = 255;
+      }
+    }
+  }
+  return nativeImage.createFromBitmap(buf, { width: size, height: size });
+}
+
+function createPillWindow() {
+  const b = getPillTargetBounds("idle");
+  pillWin = new BrowserWindow({
+    ...b,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    focusable: false,
+    hasShadow: false,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  });
+  pillWin.setAlwaysOnTop(true, "screen-saver");
+  pillWin.loadFile(path.join(__dirname, "renderer", "pill.html"));
+  pillWin.once("ready-to-show", () => updatePillVisibility());
+}
+
+function createOrbsWindow() {
+  const disp = screen.getPrimaryDisplay();
+  const { x, y, width, height } = disp.bounds;
+  orbsWin = new BrowserWindow({
+    x,
+    y,
+    width,
+    height,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    focusable: false,
+    hasShadow: false,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  });
+  orbsWin.setAlwaysOnTop(true, "screen-saver");
+  orbsWin.setIgnoreMouseEvents(true, { forward: true });
+  orbsWin.loadFile(path.join(__dirname, "renderer", "orbs.html"));
+}
+
+function createHubWindow() {
+  if (hubWin && !hubWin.isDestroyed()) {
+    hubWin.show();
+    hubWin.focus();
+    return;
+  }
+  hubWin = new BrowserWindow({
+    width: 460,
+    height: 640,
+    backgroundColor: "#0A0D12",
+    title: "TinyFlow Desktop",
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  hubWin.loadFile(path.join(__dirname, "renderer", "hub.html"));
+  hubWin.on("closed", () => { hubWin = null; });
+}
+
+function startHookHelper() {
+  if (!fs.existsSync(HOOK_EXE)) {
+    console.error("TinyFlowHook.exe missing:", HOOK_EXE);
+    return;
+  }
+  hookProc = spawn(HOOK_EXE, [], { stdio: ["pipe", "pipe", "ignore"] });
+  let buffer = "";
+  hookProc.stdout.setEncoding("utf8");
+  hookProc.stdout.on("data", (chunk) => {
+    buffer += chunk;
+    let idx;
+    while ((idx = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, idx).trim();
+      buffer = buffer.slice(idx + 1);
+      if (!line) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.event === "cursor") {
+          cursorState = { active: !!msg.active, caretX: msg.caretX, caretY: msg.caretY };
+          updatePillVisibility();
+          pillWin?.webContents.send("cursor-state", cursorState);
+        } else if (msg.event === "alt_tap") {
+          // Activate ONLY when cursor is currently active (or stop if already listening!)
+          if (pillState === "listening") {
+            pillWin?.webContents.send("hotkey-toggle");
+          } else if (msg.hasCursor || cursorState.active) {
+            cursorState = { active: true, caretX: msg.caretX, caretY: msg.caretY };
+            updatePillVisibility();
+            pillWin?.webContents.send("hotkey-toggle");
+          }
+        }
+      } catch {}
+    }
+  });
+  hookProc.on("exit", () => { hookProc = null; });
+}
+
+function downloadGzWithRedirect(url, destFile, onProgress, redirects = 0) {
+  return new Promise((resolve, reject) => {
+    if (redirects > 6) return reject(new Error("Too many redirects"));
+    const mod = url.startsWith("https") ? https : http;
+    const req = mod.get(url, { headers: { "User-Agent": "TinyFlow-Desktop/2.6", "Accept-Encoding": "identity" } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        const nextUrl = res.headers.location.startsWith("http") ? res.headers.location : new URL(res.headers.location, url).toString();
+        res.resume();
+        return resolve(downloadGzWithRedirect(nextUrl, destFile, onProgress, redirects + 1));
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error("HTTP " + res.statusCode));
+      }
+      const total = parseInt(res.headers["content-length"] || "0", 10);
+      const partPath = destFile + ".gz.part";
+      const out = fs.createWriteStream(partPath);
+      let done = 0;
+      res.on("data", (chunk) => {
+        done += chunk.length;
+        if (total > 0) onProgress(done / total, done, total);
+      });
+      res.pipe(out);
+      out.on("finish", () => {
+        out.close(() => {
+          // Gunzip atomically
+          const tmpOut = destFile + ".tmp";
+          const inp = fs.createReadStream(partPath);
+          const gz = zlib.createGunzip();
+          const w = fs.createWriteStream(tmpOut);
+          inp.pipe(gz).pipe(w);
+          w.on("finish", () => {
+            try { fs.unlinkSync(partPath); } catch {}
+            try { if (fs.existsSync(destFile)) fs.unlinkSync(destFile); } catch {}
+            fs.renameSync(tmpOut, destFile);
+            resolve(true);
+          });
+          gz.on("error", (e) => {
+            try { fs.unlinkSync(partPath); fs.unlinkSync(tmpOut); } catch {}
+            reject(e);
+          });
+        });
+      });
+      res.on("error", reject);
+    });
+    req.on("error", reject);
+  });
+}
+
+async function ensureModelPack(packKey) {
+  if (downloading) return false;
+  downloading = true;
+  try {
+    const needed = ["silero_vad.onnx", "tinypar.tpar", packKey];
+    for (const file of needed) {
+      const dest = path.join(MODELS_DIR, file);
+      if (fs.existsSync(dest) && fs.statSync(dest).size > 1024) continue;
+      const emit = (p, done, total) => {
+        const payload = { file, progress: p, done, total };
+        hubWin?.webContents.send("download-progress", payload);
+        pillWin?.webContents.send("download-progress", payload);
+      };
+      emit(0.01, 0, 1);
+      await downloadGzWithRedirect(MODEL_URLS[file], dest, emit);
+    }
+    hubWin?.webContents.send("download-done", { packKey });
+    pillWin?.webContents.send("models-updated");
+    return true;
+  } catch (err) {
+    hubWin?.webContents.send("download-error", { message: err.message || "Download failed" });
+    return false;
+  } finally {
+    downloading = false;
+  }
+}
+
+function getPackStatus() {
+  const out = {};
+  for (const f of Object.keys(MODEL_URLS)) {
+    const p = path.join(MODELS_DIR, f);
+    out[f] = fs.existsSync(p) && fs.statSync(p).size > 1024;
+  }
+  return out;
+}
+
+// IPC handlers
+ipcMain.handle("get-config", () => config);
+ipcMain.handle("set-config", (_, patch) => {
+  config = { ...config, ...patch };
+  writeJson(CONFIG_PATH, config);
+  resizePill(pillState);
+  hubWin?.webContents.send("config-changed", config);
+  pillWin?.webContents.send("config-changed", config);
+  return config;
+});
+
+ipcMain.handle("get-history", () => history);
+ipcMain.handle("clear-history", () => {
+  history = [];
+  writeJson(HISTORY_PATH, history);
+  return [];
+});
+
+ipcMain.handle("get-model-status", () => getPackStatus());
+ipcMain.handle("download-pack", (_, packKey) => ensureModelPack(packKey));
+
+ipcMain.handle("read-wasm", (_, name) => {
+  const p = path.join(WASM_DIR, name);
+  return fs.existsSync(p) ? fs.readFileSync(p) : null;
+});
+
+ipcMain.handle("read-model", (_, fileName) => {
+  const p = path.join(MODELS_DIR, fileName);
+  return fs.existsSync(p) ? fs.readFileSync(p) : null;
+});
+
+ipcMain.on("pill-state", (_, state) => resizePill(state));
+
+ipcMain.on("pill-drag-end", (_, { x, y }) => {
+  const disp = screen.getPrimaryDisplay();
+  const { width: sw, height: sh } = disp.workArea;
+  const side = x + PILL_IDLE_W / 2 >= sw / 2 ? "right" : "left";
+  const yFrac = Math.max(0.08, Math.min(0.88, y / sh));
+  config.dockSide = side;
+  config.yFraction = yFrac;
+  writeJson(CONFIG_PATH, config);
+  resizePill(pillState);
+});
+
+ipcMain.handle("deliver-text", async (_, { text, rawText, lang, style }) => {
+  const clean = (text || "").trim();
+  if (!clean) return { ok: false };
+
+  // Trigger full-screen curved orb convergence animation pill -> exact caret!
+  if (pillWin && orbsWin && !orbsWin.isDestroyed()) {
+    const pb = pillWin.getBounds();
+    const startX = pb.x + pb.width / 2;
+    const startY = pb.y + pb.height / 2;
+    const disp = screen.getPrimaryDisplay();
+    const endX = cursorState.caretX > 0 ? cursorState.caretX : disp.bounds.width / 2;
+    const endY = cursorState.caretY > 0 ? cursorState.caretY : disp.bounds.height * 0.65;
+    orbsWin.showInactive();
+    orbsWin.webContents.send("fly-orbs", { startX, startY, endX, endY });
+    setTimeout(() => {
+      if (orbsWin && !orbsWin.isDestroyed()) orbsWin.hide();
+    }, 520);
+  }
+
+  // TRUE DIRECT TYPING via Win32 SendInput(KEYEVENTF_UNICODE) — ZERO clipboard usage!
+  sendHook({ cmd: "type", text: clean });
+
+  // Save to history
+  history.unshift({
+    id: Date.now(),
+    at: new Date().toISOString(),
+    text: clean,
+    rawText: rawText || clean,
+    lang: lang || config.lang,
+    style: style || config.style,
+  });
+  history = history.slice(0, 100);
+  writeJson(HISTORY_PATH, history);
+  hubWin?.webContents.send("history-updated", history);
+
+  return { ok: true };
+});
+
+ipcMain.on("open-hub", () => createHubWindow());
+
+app.whenReady().then(() => {
+  createPillWindow();
+  createOrbsWindow();
+  startHookHelper();
+
+  tray = new Tray(createTrayIcon());
+  tray.setToolTip("TinyFlow — Press Alt on any text cursor");
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "Open TinyFlow Hub", click: () => createHubWindow() },
+    {
+      label: "Only show on cursor",
+      type: "checkbox",
+      checked: config.onlyShowOnCursor,
+      click: (item) => {
+        config.onlyShowOnCursor = item.checked;
+        writeJson(CONFIG_PATH, config);
+        updatePillVisibility();
+      },
+    },
+    { type: "separator" },
+    { label: "Quit TinyFlow", click: () => app.quit() },
+  ]));
+  tray.on("double-click", () => createHubWindow());
+
+  // Open Hub on first launch if English model isn't downloaded yet
+  const status = getPackStatus();
+  if (!status["en-ru-uk.tzf"] || !status["silero_vad.onnx"]) {
+    createHubWindow();
+    ensureModelPack("en-ru-uk.tzf");
+  }
+});
+
+app.on("before-quit", () => {
+  try {
+    sendHook({ cmd: "quit" });
+    hookProc?.kill();
+  } catch {}
+});
+
+app.on("window-all-closed", (e) => {
+  e.preventDefault(); // Stay alive in tray!
+});
