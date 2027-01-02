@@ -218,7 +218,38 @@
       .replace(/\b(\d+(?:,\d+)*(?:\.\d+)?)\s+(?:dollars?|usd)\b/gi, "$$$1")
       .replace(/\b(\d+(?:,\d+)*(?:\.\d+)?)\s+euros?\b/gi, "€$1")
       .replace(/\beuros?\s+(\d+(?:,\d+)*(?:\.\d+)?)\b/gi, "€$1")
-      .replace(/\b(\d+(?:,\d+)*(?:\.\d+)?)\s+pounds?(?:\s+sterling)?\b/gi, "£$1");
+      .replace(/\b(\d+(?:,\d+)*(?:\.\d+)?)\s+pounds?(?:\s+sterling)?\b/gi, "£$1")
+      .replace(/\b(\d+(?:,\d+)*(?:\.\d+)?)\s+yen\b/gi, "¥$1")
+      .replace(/\byen\s+(\d+(?:,\d+)*(?:\.\d+)?)\b/gi, "¥$1")
+      .replace(/\b(\d+(?:,\d+)*(?:\.\d+)?)\s+(?:rubles?|roubles?|rubble)\b/gi, "₽$1")
+      .replace(/\b(?:rubles?|roubles?)\s+(\d+(?:,\d+)*(?:\.\d+)?)\b/gi, "₽$1");
+
+    // Convert spoken numbers right before currency words (e.g. "two hundred ten yen" -> "¥210")
+    out = out.replace(
+      /\b((?:(?:one|two|three|four|five|six|seven|eight|nine)\s+hundred(?:\s+(?:and\s+)?(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:\s+(?:one|two|three|four|five|six|seven|eight|nine))?|\s+(?:and\s+)?(?:one|two|three|four|five|six|seven|eight|nine))?))\s+(rupees?|inr|dollars?|usd|euros?|pounds?|yen|rubles?|roubles?|rubble)\b/gi,
+      (full, numPhrase, curr) => {
+        const words = numPhrase.toLowerCase().split(/\s+/).filter((w) => w !== "and");
+        let val = 0;
+        let i = 0;
+        if (i + 1 < words.length && words[i + 1] === "hundred") {
+          val += Number(NUMBER_WORDS[words[i]] || 0) * 100;
+          i += 2;
+        }
+        while (i < words.length) {
+          val += Number(NUMBER_WORDS[words[i]] || 0);
+          i++;
+        }
+        if (!val) return full;
+        const c = curr.toLowerCase();
+        const sym = c.startsWith("rupee") || c === "inr" ? "₹"
+          : c.startsWith("dollar") || c === "usd" ? "$"
+          : c.startsWith("euro") ? "€"
+          : c.startsWith("pound") ? "£"
+          : c === "yen" ? "¥"
+          : "₽";
+        return `${sym}${val}`;
+      }
+    );
 
     // Brackets & quotes (before single-word punctuation so boundaries still match!)
     out = convertBracketsAndQuotes(out);

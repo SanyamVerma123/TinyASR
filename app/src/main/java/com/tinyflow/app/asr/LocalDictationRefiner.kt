@@ -267,6 +267,39 @@ object LocalDictationRefiner {
             .replace(Regex("\\b(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\s+euros?\\b", RegexOption.IGNORE_CASE), "€$1")
             .replace(Regex("\\beuros?\\s+(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\b", RegexOption.IGNORE_CASE), "€$1")
             .replace(Regex("\\b(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\s+pounds?(?:\\s+sterling)?\\b", RegexOption.IGNORE_CASE), "£$1")
+            .replace(Regex("\\b(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\s+yen\\b", RegexOption.IGNORE_CASE), "¥$1")
+            .replace(Regex("\\byen\\s+(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\b", RegexOption.IGNORE_CASE), "¥$1")
+            .replace(Regex("\\b(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\s+(?:rubles?|roubles?|rubble)\\b", RegexOption.IGNORE_CASE), "₽$1")
+            .replace(Regex("\\b(?:rubles?|roubles?)\\s+(\\d+(?:,\\d+)*(?:\\.\\d+)?)\\b", RegexOption.IGNORE_CASE), "₽$1")
+
+        // Convert spoken numbers right before currency words (e.g. "two hundred ten yen" -> "¥210")
+        out = Regex(
+            "\\b((?:one|two|three|four|five|six|seven|eight|nine)\\s+hundred(?:\\s+(?:and\\s+)?(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:\\s+(?:one|two|three|four|five|six|seven|eight|nine))?|\\s+(?:and\\s+)?(?:one|two|three|four|five|six|seven|eight|nine))?)\\s+(rupees?|inr|dollars?|usd|euros?|pounds?|yen|rubles?|roubles?|rubble)\\b",
+            RegexOption.IGNORE_CASE,
+        ).replace(out) { m ->
+            val words = m.groupValues[1].lowercase().split(Regex("\\s+")).filter { it != "and" }
+            var total = 0
+            var idx = 0
+            if (idx + 1 < words.size && words[idx + 1] == "hundred") {
+                total += (NUMBER_WORDS[words[idx]]?.toIntOrNull() ?: 0) * 100
+                idx += 2
+            }
+            while (idx < words.size) {
+                total += NUMBER_WORDS[words[idx]]?.toIntOrNull() ?: 0
+                idx++
+            }
+            if (total == 0) return@replace m.value
+            val c = m.groupValues[2].lowercase()
+            val sym = when {
+                c.startsWith("rupee") || c == "inr" -> "₹"
+                c.startsWith("dollar") || c == "usd" -> "$"
+                c.startsWith("euro") -> "€"
+                c.startsWith("pound") -> "£"
+                c == "yen" -> "¥"
+                else -> "₽"
+            }
+            "$sym$total"
+        }
 
         out = convertBracketsAndQuotes(out)
 
