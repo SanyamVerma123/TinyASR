@@ -48,6 +48,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Book
@@ -109,6 +110,7 @@ import com.tinyflow.app.asr.ModelDownloadProgress
 import com.tinyflow.app.asr.TinyAsrEngine
 import com.tinyflow.app.asr.TinyAsrLanguageRow
 import com.tinyflow.app.asr.TinyAsrModelManager
+import com.tinyflow.app.cursor.CursorBridge
 import com.tinyflow.app.data.DictationEntity
 import com.tinyflow.app.data.SnippetEntity
 import com.tinyflow.app.data.TinyFlowDatabase
@@ -190,6 +192,8 @@ private fun TinyFlowApp(
         )
     }
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var hasAccessibility by remember { mutableStateOf(CursorBridge.isServiceEnabled()) }
+    var showAccessibilityGuide by remember { mutableStateOf(false) }
 
     val prefsState by prefs.prefsFlow.collectAsState(initial = TinyFlowPrefsState())
     val dictations by db.dictationDao().observeAll().collectAsState(initial = emptyList())
@@ -218,6 +222,7 @@ private fun TinyFlowApp(
                     context, Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
                 hasOverlayPermission = Settings.canDrawOverlays(context)
+                hasAccessibility = CursorBridge.isServiceEnabled()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -246,6 +251,16 @@ private fun TinyFlowApp(
         context.startActivity(
             Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
         )
+    }
+
+    fun openAppInfoSettings() {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+        )
+    }
+
+    fun openAccessibilitySettings() {
+        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
 
     fun toggleFloatingButton(enable: Boolean) {
@@ -342,7 +357,11 @@ private fun TinyFlowApp(
 
             AnimatedVisibility(visible = downloadProgress != null) {
                 downloadProgress?.let { dp ->
-                    DownloadBanner(progress = dp, onDismiss = { modelManager.clearDownloadError() })
+                    DownloadBanner(
+                        progress = dp,
+                        onRetry = { scope.launch { modelManager.downloadLanguagePack(dp.langCode) } },
+                        onDismiss = { modelManager.clearDownloadError() },
+                    )
                 }
             }
 
@@ -356,6 +375,7 @@ private fun TinyFlowApp(
                         dictations = dictations,
                         hasMicPermission = hasMicPermission,
                         hasOverlayPermission = hasOverlayPermission,
+                        hasAccessibility = hasAccessibility,
                         hasSpeechPack = downloadedCount > 0 && modelManager.hasRequiredHelpers(),
                         isRecording = isRecording,
                         liveAmp = liveAmp,
@@ -364,6 +384,7 @@ private fun TinyFlowApp(
                         prefsState = prefsState,
                         onRequestMic = { requestMicAndNotif() },
                         onOpenOverlay = { openOverlaySettings() },
+                        onOpenAccessibility = { showAccessibilityGuide = true },
                         onGoToLanguages = { selectedTab = AppTab.LANGUAGES },
                         onToggleRecord = {
                             if (!hasMicPermission) {
@@ -465,11 +486,13 @@ private fun TinyFlowApp(
                         prefsState = prefsState,
                         hasMic = hasMicPermission,
                         hasOverlay = hasOverlayPermission,
+                        hasAccessibility = hasAccessibility,
                         onSetStyle = { scope.launch { prefs.setActiveStyle(it) } },
                         onSetAutoPunctuation = { scope.launch { prefs.setAutoPunctuation(it) } },
                         onSetSmartFormatting = { scope.launch { prefs.setSmartFormatting(it) } },
                         onSetTinyPar = { scope.launch { prefs.setTinyParEnabled(it) } },
                         onSetBarOpacity = { scope.launch { prefs.setBarOpacity(it) } },
+                        onSetOnlyOnCursor = { scope.launch { prefs.setOnlyShowOnCursor(it) } },
                         onSetHaptics = { scope.launch { prefs.setHapticsEnabled(it) } },
                         onClearHistory = {
                             scope.launch {
@@ -479,6 +502,7 @@ private fun TinyFlowApp(
                         },
                         onRequestMic = { requestMicAndNotif() },
                         onOpenOverlay = { openOverlaySettings() },
+                        onOpenAccessibility = { showAccessibilityGuide = true },
                     )
                 }
             }
@@ -529,6 +553,38 @@ private fun TinyFlowApp(
             }
         }
     }
+
+    if (showAccessibilityGuide) {
+        AlertDialog(
+            onDismissRequest = { showAccessibilityGuide = false },
+            containerColor = ObsidianColors.SurfaceElevated,
+            title = { Text("Enable Smart Cursor Paste") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "On Android 13+, sideloaded apps lock Accessibility until you allow restricted settings:",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text("1. Tap Open App Info below → tap ⋮ (top right) → Allow restricted settings.", style = MaterialTheme.typography.bodyMedium)
+                    Text("2. Tap Open Accessibility → TinyFlow Smart Cursor → turn ON.", style = MaterialTheme.typography.bodyMedium)
+                    Text("3. Return to TinyFlow — the mic will now appear only when typing and paste right at your cursor.", style = MaterialTheme.typography.bodySmall, color = ObsidianColors.Cyan)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showAccessibilityGuide = false
+                    openAccessibilitySettings()
+                }) {
+                    Text("Open Accessibility", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { openAppInfoSettings() }) {
+                    Text("Open App Info", color = ObsidianColors.Emerald, fontWeight = FontWeight.SemiBold)
+                }
+            },
+        )
+    }
 }
 
 /* ==================== HOME SCREEN ==================== */
@@ -538,6 +594,7 @@ private fun HomeScreen(
     dictations: List<DictationEntity>,
     hasMicPermission: Boolean,
     hasOverlayPermission: Boolean,
+    hasAccessibility: Boolean,
     hasSpeechPack: Boolean,
     isRecording: Boolean,
     liveAmp: Float,
@@ -546,6 +603,7 @@ private fun HomeScreen(
     prefsState: TinyFlowPrefsState,
     onRequestMic: () -> Unit,
     onOpenOverlay: () -> Unit,
+    onOpenAccessibility: () -> Unit,
     onGoToLanguages: () -> Unit,
     onToggleRecord: () -> Unit,
     onCopy: (String) -> Unit,
@@ -570,7 +628,8 @@ private fun HomeScreen(
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        if (!hasMicPermission || !hasOverlayPermission || !hasSpeechPack) {
+        val needsAccessibility = CursorBridge.supportsAccessibility && !hasAccessibility
+        if (!hasMicPermission || !hasOverlayPermission || needsAccessibility || !hasSpeechPack) {
             item {
                 Column(
                     modifier = Modifier
@@ -589,6 +648,7 @@ private fun HomeScreen(
                         if (!hasSpeechPack) SetupChip("Get Language", Icons.Rounded.Download, onGoToLanguages)
                         if (!hasMicPermission) SetupChip("Microphone", Icons.Rounded.Mic, onRequestMic)
                         if (!hasOverlayPermission) SetupChip("Floating Button", Icons.Rounded.Layers, onOpenOverlay)
+                        if (needsAccessibility) SetupChip("Smart Cursor", Icons.Rounded.AccessibilityNew, onOpenAccessibility)
                     }
                 }
             }
@@ -1154,15 +1214,18 @@ private fun SettingsScreen(
     prefsState: TinyFlowPrefsState,
     hasMic: Boolean,
     hasOverlay: Boolean,
+    hasAccessibility: Boolean,
     onSetStyle: (String) -> Unit,
     onSetAutoPunctuation: (Boolean) -> Unit,
     onSetSmartFormatting: (Boolean) -> Unit,
     onSetTinyPar: (Boolean) -> Unit,
     onSetBarOpacity: (Int) -> Unit,
+    onSetOnlyOnCursor: (Boolean) -> Unit,
     onSetHaptics: (Boolean) -> Unit,
     onClearHistory: () -> Unit,
     onRequestMic: () -> Unit,
     onOpenOverlay: () -> Unit,
+    onOpenAccessibility: () -> Unit,
 ) {
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
@@ -1199,7 +1262,15 @@ private fun SettingsScreen(
 
         item {
             SettingsCard("Floating Voice Button") {
-                Text("Drag the button anywhere along the left or right edge.", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    if (CursorBridge.supportsAccessibility)
+                        "Drag anywhere along the left or right edge. Moves up automatically when your keyboard opens."
+                    else "Drag anywhere along the left or right edge.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (CursorBridge.supportsAccessibility) {
+                    ToggleRow("Only show when cursor is active", prefsState.onlyShowOnCursor, onSetOnlyOnCursor)
+                }
                 Text("Button opacity: ${prefsState.barOpacity}%", style = MaterialTheme.typography.bodySmall)
                 Slider(
                     value = prefsState.barOpacity.toFloat(),
@@ -1214,6 +1285,14 @@ private fun SettingsScreen(
             SettingsCard("Permissions") {
                 PermRow("Microphone", hasMic, if (hasMic) "Allowed" else "Allow", onRequestMic)
                 PermRow("Floating Button Overlay", hasOverlay, if (hasOverlay) "Allowed" else "Allow", onOpenOverlay)
+                if (CursorBridge.supportsAccessibility) {
+                    PermRow(
+                        "Smart Cursor Paste",
+                        hasAccessibility,
+                        if (hasAccessibility) "Active" else "Enable",
+                        onOpenAccessibility,
+                    )
+                }
             }
         }
 
@@ -1328,14 +1407,22 @@ private fun SetupChip(label: String, icon: ImageVector, onClick: () -> Unit) {
 }
 
 @Composable
-private fun DownloadBanner(progress: ModelDownloadProgress, onDismiss: () -> Unit) {
+private fun DownloadBanner(
+    progress: ModelDownloadProgress,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 18.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF0E2535))
-            .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+            .background(if (progress.isError) Color(0xFF2B141B) else Color(0xFF0E2535))
+            .border(
+                1.dp,
+                if (progress.isError) ObsidianColors.Rose.copy(alpha = 0.55f) else Color(0xFF38BDF8).copy(alpha = 0.4f),
+                RoundedCornerShape(14.dp),
+            )
             .padding(12.dp),
     ) {
         Row(
@@ -1343,14 +1430,22 @@ private fun DownloadBanner(progress: ModelDownloadProgress, onDismiss: () -> Uni
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(progress.statusText, style = MaterialTheme.typography.bodySmall, color = Color(0xFF38BDF8))
-            if (progress.progress == 0f) {
+            Text(
+                progress.statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (progress.isError) ObsidianColors.Rose else Color(0xFF38BDF8),
+                modifier = Modifier.weight(1f),
+            )
+            if (progress.isError) {
+                TextButton(onClick = onRetry, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                    Text("Retry", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(22.dp)) {
                     Icon(Icons.Rounded.Close, null, tint = ObsidianColors.TextSecondary, modifier = Modifier.size(14.dp))
                 }
             }
         }
-        if (progress.progress > 0f) {
+        if (!progress.isError && progress.progress > 0f) {
             Spacer(Modifier.height(6.dp))
             LinearProgressIndicator(
                 progress = { progress.progress },

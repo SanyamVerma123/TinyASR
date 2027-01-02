@@ -13,8 +13,8 @@ android {
         applicationId = "com.tinyflow.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "2.5.0"
+        versionCode = 9
+        versionName = "2.6.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -24,6 +24,21 @@ android {
             cmake {
                 arguments += listOf("-DANDROID_STL=none")
             }
+        }
+    }
+
+    flavorDimensions += listOf("mode")
+    productFlavors {
+        create("standard") {
+            dimension = "mode"
+            // Play Protect-safe build: no BIND_ACCESSIBILITY_SERVICE (installs directly on all devices)
+        }
+        create("fullCursor") {
+            dimension = "mode"
+            applicationIdSuffix = ".cursor"
+            versionNameSuffix = "-cursor"
+            // Wispr Flow-equivalent build: includes TinyFlowAccessibilityService for auto-show on cursor,
+            // keyboard auto-shift, and direct ACTION_PASTE inside WhatsApp/Telegram/Slack/Gmail.
         }
     }
 
@@ -83,6 +98,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.interpolator:interpolator:1.0.0")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
@@ -95,6 +111,6 @@ dependencies {
     // DataStore
     implementation("androidx.datastore:datastore-preferences:1.1.2")
 
-    // OkHttp (Telegram TinyASR model pack downloads)
+    // OkHttp (resumable HTTP/1.1 Hugging Face TinyASR downloads)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }

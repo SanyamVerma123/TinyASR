@@ -2,15 +2,22 @@ package com.tinyflow.app.asr
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import org.json.JSONArray
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
@@ -37,21 +44,34 @@ data class TinyAsrLanguageRow(
 
 data class ModelDownloadProgress(
     val packFileName: String,
+    val langCode: String,
     val progress: Float,
     val statusText: String,
+    val isError: Boolean = false,
 )
 
 /**
- * Fetches Telegram's official TinyASR models.json, applies the exact v10 version
- * resolution rule from INTEGRATION.md, downloads and gunzips packs atomically,
- * and manages helper packs (silero-vad, tinylid, tinypar).
+ * Hardened downloader for Telegram's official Hugging Face TinyASR v10 models.
+ *
+ * Fixes download failures seen on some Android phones / mobile carriers:
+ * - Forces HTTP/1.1 + Accept-Encoding: identity (prevents OkHttp transparent gunzip bugs & HTTP/2 resets).
+ * - Downloads to a resumable .gz.part file using HTTP Range headers with up to 3 automatic retries.
+ * - Verifies gzip magic bytes (0x1F 0x8B) before decompressing (also accepts raw uncompressed if CDN stripped gzip).
+ * - Serializes concurrent download taps with a Mutex so two taps never corrupt the same temp file.
+ * - Records a language as "user chosen" ONLY after the download completes & verifies on disk.
  */
 class TinyAsrModelManager(private val context: Context) {
 
+    private val downloadMutex = Mutex()
+
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     val modelsDir: File = File(context.filesDir, "tinyasr_models").apply { mkdirs() }
@@ -84,16 +104,23 @@ class TinyAsrModelManager(private val context: Context) {
         } else {
             null
         }
-        _catalog.value = parseCatalog(raw ?: FALLBACK_MODELS_JSON)
+        val parsed = parseCatalog(raw ?: FALLBACK_MODELS_JSON)
+        _catalog.value = if (parsed.isNotEmpty()) parsed else parseCatalog(FALLBACK_MODELS_JSON)
     }
 
     suspend fun refreshCatalog(force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         val lastFetch = metaPrefs.getLong("manifest_fetched_at", 0L)
         val stale = System.currentTimeMillis() - lastFetch > 24 * 60 * 60 * 1000L
-        if (!force && manifestCacheFile.exists() && !stale) return@withContext true
+        if (!force && manifestCacheFile.exists() && !stale && _catalog.value.isNotEmpty()) {
+            return@withContext true
+        }
 
         return@withContext runCatching {
-            val req = Request.Builder().url(MODELS_JSON_URL).build()
+            val req = Request.Builder()
+                .url(MODELS_JSON_URL)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json")
+                .build()
             client.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) return@runCatching false
                 val body = res.body?.string() ?: return@runCatching false
@@ -132,10 +159,6 @@ class TinyAsrModelManager(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    /**
-     * Exact per-code resolution rule from INTEGRATION.md:
-     * keep the entry with the highest version <= libVersion.
-     */
     fun resolveByCode(): Map<String, TinyAsrCatalogEntry> {
         val maxVer = libVersion
         val best = linkedMapOf<String, TinyAsrCatalogEntry>()
@@ -183,7 +206,6 @@ class TinyAsrModelManager(private val context: Context) {
             }
         }
 
-        // Priority order: presets (en, hi, mr, ur) -> downloaded -> catalog order
         return rows.sortedWith(
             compareByDescending<TinyAsrLanguageRow> { it.baseCode == "en" }
                 .thenByDescending { it.baseCode == "hi" }
@@ -248,98 +270,253 @@ class TinyAsrModelManager(private val context: Context) {
     fun hasAnySpeechPack(): Boolean = getDownloadedLanguageCodes().isNotEmpty()
 
     fun totalDownloadedBytes(): Long =
-        modelsDir.listFiles()?.filter { it.isFile && it.name != "models.json" && !it.name.endsWith(".tmp") }
+        modelsDir.listFiles()
+            ?.filter {
+                it.isFile && it.name != "models.json" &&
+                    !it.name.endsWith(".tmp") && !it.name.endsWith(".part")
+            }
             ?.sumOf { it.length() } ?: 0L
 
-    suspend fun ensureHelpersDownloaded(): Boolean {
-        val helpers = listOf("silero-vad", "tinylid", "tinypar")
-        var ok = true
-        for (h in helpers) {
-            val entry = resolveByCode()[normalizeCode(h)] ?: continue
-            if (!isFileReady(entry.fileName, entry.version)) {
-                ok = downloadEntry(entry, h) && ok
+    suspend fun downloadLanguagePack(langCode: String): Boolean = downloadMutex.withLock {
+        val label = Locale.forLanguageTag(langCode.substringBefore('-'))
+            .getDisplayLanguage(Locale.getDefault())
+            .replaceFirstChar { it.uppercaseChar() }
+            .ifBlank { langCode.uppercase() }
+
+        // 1) Make sure helper packs exist first (if one fails, stop and show clear error)
+        val helpers = listOf("silero-vad" to "voice detector", "tinylid" to "auto-detect", "tinypar" to "paragraphs")
+        for ((hCode, hLabel) in helpers) {
+            val hEntry = resolveByCode()[normalizeCode(hCode)] ?: continue
+            if (!isFileReady(hEntry.fileName, hEntry.version)) {
+                val ok = downloadEntryWithRetry(hEntry, hLabel, langCode)
+                if (!ok) return@withLock false
             }
         }
-        return ok
-    }
 
-    suspend fun downloadLanguagePack(langCode: String): Boolean {
-        val helpersOk = ensureHelpersDownloaded()
-        val entry = getPackForLanguage(langCode) ?: return false
-        recordUserChosenLanguage(langCode)
-        if (isFileReady(entry.fileName, entry.version)) {
-            _refreshVersion.value++
-            return helpersOk
-        }
-        return downloadEntry(entry, langCode.uppercase())
-    }
-
-    suspend fun downloadEntry(entry: TinyAsrCatalogEntry, label: String): Boolean =
-        withContext(Dispatchers.IO) {
-            val target = getFile(entry.fileName)
-            val tmp = File(modelsDir, "${entry.fileName}.tmp")
+        // 2) Download speech model pack
+        val entry = getPackForLanguage(langCode) ?: run {
             _downloadProgress.value = ModelDownloadProgress(
-                packFileName = entry.fileName,
-                progress = 0.02f,
-                statusText = "Downloading $label…",
+                packFileName = langCode,
+                langCode = langCode,
+                progress = 0f,
+                statusText = "Couldn't find $label. Refresh list & retry.",
+                isError = true,
             )
-            return@withContext try {
-                val req = Request.Builder().url(entry.modelUrl).build()
-                client.newCall(req).execute().use { res ->
-                    if (!res.isSuccessful) {
-                        _downloadProgress.value = ModelDownloadProgress(
-                            entry.fileName, 0f, "Download failed (HTTP ${res.code})",
-                        )
-                        return@use false
-                    }
-                    val body = res.body ?: return@use false
-                    val total = body.contentLength().coerceAtLeast(1L)
-                    var read = 0L
-                    val buf = ByteArray(16 * 1024)
+            return@withLock false
+        }
 
-                    GZIPInputStream(body.byteStream()).use { gz ->
-                        FileOutputStream(tmp).use { out ->
-                            while (true) {
-                                val n = gz.read(buf)
-                                if (n < 0) break
-                                out.write(buf, 0, n)
-                                read += n
-                                val est = (read.toFloat() / (total * 1.15f)).coerceIn(0.03f, 0.96f)
-                                _downloadProgress.value = ModelDownloadProgress(
-                                    packFileName = entry.fileName,
-                                    progress = est,
-                                    statusText = "Downloading $label (${read / (1024 * 1024)} MB)…",
-                                )
+        val ok = if (isFileReady(entry.fileName, entry.version)) {
+            true
+        } else {
+            downloadEntryWithRetry(entry, label, langCode)
+        }
+
+        if (ok) {
+            recordUserChosenLanguage(langCode)
+            _refreshVersion.value++
+            _downloadProgress.value = null
+        }
+        ok
+    }
+
+    private suspend fun downloadEntryWithRetry(
+        entry: TinyAsrCatalogEntry,
+        label: String,
+        langCode: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val target = getFile(entry.fileName)
+        val gzPart = File(modelsDir, "${entry.fileName}.gz.part")
+        val tmpOut = File(modelsDir, "${entry.fileName}.tmp")
+
+        var lastError = "Network error"
+
+        for (attempt in 1..MAX_RETRIES) {
+            try {
+                // Ensure storage directory exists
+                modelsDir.mkdirs()
+
+                val existingBytes = if (gzPart.exists()) gzPart.length() else 0L
+                _downloadProgress.value = ModelDownloadProgress(
+                    packFileName = entry.fileName,
+                    langCode = langCode,
+                    progress = 0.02f,
+                    statusText = if (attempt == 1) "Connecting to download $label…"
+                    else "Retrying $label ($attempt/$MAX_RETRIES)…",
+                )
+
+                val reqBuilder = Request.Builder()
+                    .url(entry.modelUrl)
+                    .header("User-Agent", USER_AGENT)
+                    .header("Accept-Encoding", "identity")
+                    .header("Accept", "*/*")
+
+                if (existingBytes > 0L) {
+                    reqBuilder.header("Range", "bytes=$existingBytes-")
+                }
+
+                client.newCall(reqBuilder.build()).execute().use { res ->
+                    if (res.code == 416) {
+                        // Already completely downloaded on disk
+                    } else if (!res.isSuccessful) {
+                        if (res.code in 400..499 && res.code != 408 && res.code != 429) {
+                            lastError = "Server returned HTTP ${res.code}"
+                            gzPart.delete()
+                            throw IOException(lastError)
+                        }
+                        throw IOException("HTTP ${res.code}")
+                    } else {
+                        val isResumed = res.code == 206 && existingBytes > 0L
+                        val body = res.body ?: throw IOException("Empty response")
+                        val contentLen = body.contentLength()
+                        val totalBytes = when {
+                            isResumed && contentLen > 0L -> existingBytes + contentLen
+                            contentLen > 0L -> contentLen
+                            else -> -1L
+                        }
+
+                        var downloaded = if (isResumed) existingBytes else 0L
+                        val buf = ByteArray(32 * 1024)
+                        var lastUiEmitMs = 0L
+
+                        FileOutputStream(gzPart, isResumed).use { out ->
+                            body.byteStream().use { inp ->
+                                while (true) {
+                                    val n = inp.read(buf)
+                                    if (n < 0) break
+                                    out.write(buf, 0, n)
+                                    downloaded += n
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastUiEmitMs >= 120L) {
+                                        lastUiEmitMs = now
+                                        val frac = if (totalBytes > 0L) {
+                                            (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0.02f, 0.92f)
+                                        } else {
+                                            0.5f
+                                        }
+                                        val mbDone = downloaded / (1024f * 1024f)
+                                        val text = if (totalBytes > 0L) {
+                                            val mbAll = totalBytes / (1024f * 1024f)
+                                            String.format(Locale.US, "Downloading %s · %.1f / %.1f MB", label, mbDone, mbAll)
+                                        } else {
+                                            String.format(Locale.US, "Downloading %s · %.1f MB", label, mbDone)
+                                        }
+                                        _downloadProgress.value = ModelDownloadProgress(
+                                            packFileName = entry.fileName,
+                                            langCode = langCode,
+                                            progress = frac,
+                                            statusText = text,
+                                        )
+                                    }
+                                }
                             }
-                            out.fd.sync()
+                            out.flush()
+                            runCatching { out.fd.sync() }
+                        }
+
+                        if (totalBytes > 0L && gzPart.length() < totalBytes) {
+                            throw IOException("Incomplete download (${gzPart.length()} / $totalBytes bytes)")
                         }
                     }
-
-                    if (target.exists()) target.delete()
-                    if (!tmp.renameTo(target)) {
-                        tmp.copyTo(target, overwrite = true)
-                        tmp.delete()
-                    }
-                    metaPrefs.edit()
-                        .putInt("ver_${entry.fileName}", entry.version)
-                        .putString("url_${entry.fileName}", entry.modelUrl)
-                        .apply()
-
-                    _refreshVersion.value++
-                    _downloadProgress.value = null
-                    true
                 }
-            } catch (t: Throwable) {
-                tmp.delete()
+
+                // Stage 2: Verify & extract safely
                 _downloadProgress.value = ModelDownloadProgress(
-                    entry.fileName, 0f, "Error: ${t.message ?: "Network failure"}",
+                    packFileName = entry.fileName,
+                    langCode = langCode,
+                    progress = 0.95f,
+                    statusText = "Unpacking $label…",
                 )
-                false
+
+                val isGzip = isGzipFile(gzPart)
+                val extractBuf = ByteArray(32 * 1024)
+                if (tmpOut.exists()) tmpOut.delete()
+
+                if (isGzip) {
+                    GZIPInputStream(BufferedInputStream(FileInputStream(gzPart), 32 * 1024)).use { gz ->
+                        FileOutputStream(tmpOut).use { out ->
+                            while (true) {
+                                val n = gz.read(extractBuf)
+                                if (n < 0) break
+                                out.write(extractBuf, 0, n)
+                            }
+                            out.flush()
+                            runCatching { out.fd.sync() }
+                        }
+                    }
+                } else {
+                    gzPart.copyTo(tmpOut, overwrite = true)
+                }
+
+                if (tmpOut.length() < 1024L) {
+                    gzPart.delete()
+                    tmpOut.delete()
+                    throw IOException("Downloaded file was empty or corrupted")
+                }
+
+                if (target.exists()) target.delete()
+                if (!tmpOut.renameTo(target)) {
+                    tmpOut.copyTo(target, overwrite = true)
+                    tmpOut.delete()
+                }
+                gzPart.delete()
+
+                metaPrefs.edit()
+                    .putInt("ver_${entry.fileName}", entry.version)
+                    .putString("url_${entry.fileName}", entry.modelUrl)
+                    .apply()
+
+                _refreshVersion.value++
+                return@withContext true
+            } catch (t: Throwable) {
+                tmpOut.delete()
+                if (t is java.util.zip.ZipException) {
+                    gzPart.delete()
+                }
+                lastError = friendlyError(t)
+                if (attempt < MAX_RETRIES) {
+                    delay(1200L * attempt)
+                }
             }
         }
+
+        _downloadProgress.value = ModelDownloadProgress(
+            packFileName = entry.fileName,
+            langCode = langCode,
+            progress = 0f,
+            statusText = "Failed to download $label: $lastError",
+            isError = true,
+        )
+        false
+    }
+
+    private fun isGzipFile(file: File): Boolean {
+        if (!file.exists() || file.length() < 2L) return false
+        return runCatching {
+            FileInputStream(file).use { inp ->
+                val b0 = inp.read()
+                val b1 = inp.read()
+                b0 == 0x1F && b1 == 0x8B
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun friendlyError(t: Throwable): String {
+        val msg = t.message.orEmpty()
+        return when {
+            msg.contains("Unable to resolve host", ignoreCase = true) -> "No internet connection or DNS error"
+            msg.contains("ENOSPC", ignoreCase = true) || msg.contains("No space", ignoreCase = true) -> "Not enough storage space"
+            msg.contains("timeout", ignoreCase = true) -> "Connection timed out — tap Retry"
+            msg.contains("unexpected end of stream", ignoreCase = true) -> "Connection dropped — tap Retry"
+            msg.contains("EOF", ignoreCase = true) -> "Incomplete file — tap Retry"
+            msg.isNotBlank() -> msg.take(70)
+            else -> "Network failure — tap Retry"
+        }
+    }
 
     fun deletePack(fileName: String) {
         getFile(fileName).delete()
+        File(modelsDir, "$fileName.gz.part").delete()
+        File(modelsDir, "$fileName.tmp").delete()
         metaPrefs.edit().remove("ver_$fileName").remove("url_$fileName").apply()
         _refreshVersion.value++
     }
@@ -359,6 +536,8 @@ class TinyAsrModelManager(private val context: Context) {
         const val MODELS_JSON_URL =
             "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models.json"
         const val MAX_SUPPORTED_VERSION = 10
+        private const val MAX_RETRIES = 3
+        private const val USER_AGENT = "TinyFlow/2.6 (Android)"
         val QUICK_PRESET_BASES = setOf("en", "hi", "mr", "ur", "es", "fr", "de")
 
         private val FALLBACK_MODELS_JSON = """
