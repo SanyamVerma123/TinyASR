@@ -12,6 +12,19 @@ const HISTORY_PATH = path.join(app.getPath("userData"), "history.json");
 const HOOK_EXE = path.join(__dirname, "native", "TinyFlowHook2.exe");
 const WASM_DIR = path.join(__dirname, "wasm");
 
+// Enforce a single running instance so launching the shortcut never spawns duplicate floating icons or hooks
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+  process.exit(0);
+}
+app.on("second-instance", () => {
+  if (app.isReady()) {
+    createHubWindow();
+    updatePillVisibility();
+  }
+});
+
 fs.mkdirSync(MODELS_DIR, { recursive: true });
 
 const MODEL_URLS = {
