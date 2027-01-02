@@ -103,8 +103,8 @@ jobs:
       - name: Publish GitHub Release APKs
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: "v2.7.${{ github.run_number }}"
-          name: "TinyFlow v2.7.${{ github.run_number }} (Exact VoiceInput + Converging Orbs · Dual APKs)"
+          tag_name: "v2.8.${{ github.run_number }}"
+          name: "TinyFlow v2.8.${{ github.run_number }} (Dictation Dune Grain Flight + Parallel Voice Enhancer · Dual APKs)"
           body: |
             Automated build of **TinyFlow** powered by Telegram's official **TinyASR v10** engine.
 
@@ -112,11 +112,11 @@ jobs:
             1. **`TinyFlow-arm64-FullCursor.apk`** *(Wispr Flow Mode)* — Includes **Smart Cursor Paste (`AccessibilityService`)**: button only appears while typing, auto-moves above keyboard, pastes directly at your cursor in WhatsApp/Telegram/Slack/Gmail (`ACTION_PASTE` with clipboard restore), and includes the Android 13+ Restricted Settings guide. *(If Play Protect blocks browser sideloading, install via USB `adb install -r TinyFlow-arm64-FullCursor.apk`.)*
             2. **`TinyFlow-arm64-Standard.apk`** *(Play Protect-Safe)* — No `BIND_ACCESSIBILITY_SERVICE`, installs directly from Chrome/Files on every phone/tablet. Use with **TinyFlow Voice Keyboard** or auto-copy (`Copied ✓`).
 
-            ### What's New in v2.6
-            - **Exact `@molecule-lab-rushil/voice-input` Floating Pill:** smooth `360ms` width expansion, `44dp` Mic pill → rotating `16dp` rounded-sm square (`2s` ease-in-out) + **12 staggered `2dp` frequency bars** + **`MM:SS` timer**, plus **`Refining`** spinner arc.
-            - **Real Curved Fly-to-Cursor Animation:** full-screen non-touchable `340ms` Bezier orb + 3 converging word-streak trails flying directly from the floating pill to the cursor position with a soft ripple burst.
-            - **Fixed Language Downloads on All Phones:** forced HTTP/1.1 + `Accept-Encoding: identity` + resumable `.gz.part` HTTP `Range` downloads + 3 automatic retries + gzip verification + `Retry` button + Mutex lock.
-            - **Instant Real-Time Finish + Expanded Auto-Grammar** (no slow re-decode on long recordings).
+            ### What's New in v2.8
+            - **Dictation Dune Refining Mound:** While listening, a subtle shimmering ASCII glyph mound (`RAMP` + `DUST`) heaves with your voice; while **Refining**, the entire floating pill fills edge-to-edge with swirling scramble glyphs.
+            - **Flowing-Water Scramble Grain Flight:** On completion, up to 240 pixel-sampled ASCII grains rise out of the pill mound along exact `e = 1 - (1 - u^1.4)^2.3` Bezier curves straight to the active cursor with motion-blur streaks, settle jitter, and smear-to-sharp preview text landing.
+            - **Adaptive Animation Speed:** Duration automatically scales with transcript length (`720ms–1550ms`) so both short commands and long sentences read cleanly.
+            - **Parallel Real-Time Voice Enhancer:** Zero-dependency DSP stage (80 Hz high-pass IIR, adaptive noise-floor soft-knee gate, gentle AGC + `tanh` limiter) runs in parallel on the audio thread ahead of TinyASR for cleaner, faster dictation.
           files: |
             TinyFlow-arm64-Standard.apk
             TinyFlow-arm64-FullCursor.apk

@@ -13,16 +13,16 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Build
 import android.os.VibrationEffect
@@ -62,7 +62,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
-import kotlin.math.sin
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.pow
+import kotlin.random.Random
 
 private enum class VoicePillState {
     IDLE,
@@ -460,6 +464,7 @@ class FloatingBarService : LifecycleService() {
     private fun finishAndPaste() {
         hapticTick()
         timerJob?.cancel()
+        val refineStartMs = System.currentTimeMillis()
         uiState = VoicePillState.REFINING
         applyLayoutForState(VoicePillState.REFINING, animate = true)
 
@@ -479,6 +484,12 @@ class FloatingBarService : LifecycleService() {
             )
 
             if (result.refinedText.isNotBlank()) {
+                // Guarantee a crisp visual beat so the pill fills with swirling scramble glyphs
+                val elapsedRefine = System.currentTimeMillis() - refineStartMs
+                if (elapsedRefine < 280L) {
+                    delay(280L - elapsedRefine)
+                }
+
                 // Capture pill origin before animation
                 val lp = params
                 val startPt = if (lp != null) {
@@ -487,25 +498,33 @@ class FloatingBarService : LifecycleService() {
                     PointF(screenW - 80f, screenH * 0.5f)
                 }
 
-                val pasted = CursorBridge.pasteAtCursor(this@FloatingBarService, result.refinedText) ||
-                    withContext(Dispatchers.Main) {
-                        TinyFlowVoiceImeService.tryInsertAtCursor(result.refinedText)
-                    }
-
                 // Target real cursor bounds if known, else center-above-keyboard area
                 val targetBounds = lastCursorBounds
                 val endPt = if (targetBounds != null && !targetBounds.isEmpty) {
                     PointF(
-                        targetBounds.centerX().toFloat().coerceIn(screenW * 0.15f, screenW * 0.85f),
+                        targetBounds.centerX().toFloat().coerceIn(screenW * 0.14f, screenW * 0.86f),
                         targetBounds.centerY().toFloat().coerceIn(screenH * 0.12f, screenH * 0.88f),
                     )
                 } else {
-                    val estY = if (currentImeTopPx > 0) currentImeTopPx - 48f else screenH * 0.58f
+                    val estY = if (currentImeTopPx > 0) currentImeTopPx - 56f else screenH * 0.58f
                     PointF(screenW * 0.5f, estY)
                 }
 
-                // Fire ultra-fast fly-to-cursor Bezier animation (constant 340ms regardless of text length!)
-                launchFlyToCursorAnimation(startPt, endPt, success = pasted)
+                // Adaptive duration scaled by text length so water-like grain flight reads clearly
+                val wordCount = result.refinedText.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+                val durationMs = (680L + wordCount * 38L).coerceIn(720L, 1550L)
+
+                // Launch Dictation Dune scramble-grain flight pill -> exact cursor!
+                launchDictationDuneFlight(startPt, endPt, result.refinedText, durationMs)
+
+                // Paste right as grains arrive & sharpen into crisp text
+                val pasteDelayMs = minOf(720L, (durationMs * 0.62f).toLong())
+                delay(pasteDelayMs)
+
+                val pasted = CursorBridge.pasteAtCursor(this@FloatingBarService, result.refinedText) ||
+                    withContext(Dispatchers.Main) {
+                        TinyFlowVoiceImeService.tryInsertAtCursor(result.refinedText)
+                    }
 
                 if (pasted) {
                     uiState = VoicePillState.PASTED
@@ -531,7 +550,7 @@ class FloatingBarService : LifecycleService() {
                     )
                 )
                 prefs.setLastConfidentLanguage(result.detectedLanguage)
-                delay(520)
+                delay((durationMs * 0.55f).toLong().coerceIn(420L, 760L))
             } else {
                 uiState = VoicePillState.ERROR
                 applyLayoutForState(VoicePillState.ERROR, animate = true)
@@ -544,13 +563,19 @@ class FloatingBarService : LifecycleService() {
     }
 
     /**
-     * Spawns a lightweight transparent non-touchable overlay that flies a sleek glowing
-     * mini-orb + condensed text streaks along a curved Bezier path straight from the floating
-     * pill to the cursor in 340ms — zero lag even for very long transcripts!
+     * Full-screen non-touchable transparent Dictation Dune overlay:
+     * Streams pixel-sampled ASCII scramble grains (RAMP + DUST) upward like flowing water
+     * from the pill mound along exact e = 1 - (1 - u^1.4)^2.3 Bezier arcs directly to the
+     * active cursor area, landing with settle jitter and sharpening from blur into text.
      */
-    private fun launchFlyToCursorAnimation(start: PointF, end: PointF, success: Boolean) {
+    private fun launchDictationDuneFlight(
+        start: PointF,
+        end: PointF,
+        text: String,
+        durationMs: Long,
+    ) {
         if (!Settings.canDrawOverlays(this)) return
-        val flyView = FlyToCursorView(this, start, end, success)
+        val flyView = DictationDuneFlightView(this, start, end, text, durationMs)
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -586,11 +611,11 @@ class FloatingBarService : LifecycleService() {
         private const val NOTIF_ID = 4401
         const val ACTION_STOP = "com.tinyflow.app.ACTION_STOP_BAR"
 
-        private const val IDLE_SIZE_DP = 44f
-        private const val PILL_H_DP = 44f
-        private const val LISTENING_W_DP = 174f
-        private const val REFINING_W_DP = 118f
-        private const val FEEDBACK_W_DP = 118f
+        private const val IDLE_SIZE_DP = 48f
+        private const val PILL_H_DP = 48f
+        private const val LISTENING_W_DP = 186f
+        private const val REFINING_W_DP = 196f
+        private const val FEEDBACK_W_DP = 122f
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -598,10 +623,56 @@ class FloatingBarService : LifecycleService() {
 }
 
 /**
- * Exact native recreation of @molecule-lab-rushil/voice-input:
- * - p-2 rounded-full border container
- * - 24x24dp left icon slot: Mic (idle) / 16x16dp rounded-sm rotating square (listening, 2s easeInOut)
- * - 12 frequency bars (w-0.5 = 2dp, gap-0.5 = 2dp, staggered 50ms) + MM:SS timer (w-10 = 40dp)
+ * Shared Louis Studios Dictation Dune noise, glyph ramp & easing helpers.
+ */
+private object DictationDune {
+    const val RAMP = "/|()1?jtfrxnuvczYUJCLQ0OZmwqpdbkhao*#MW&8%B@$"
+    const val DUST = ";:+~=-'"
+
+    private val NOISE = FloatArray(512).also { arr ->
+        var s = 1234567L
+        for (i in 0 until 512) {
+            s = (s * 1664525L + 1013904223L) and 0xFFFFFFFFL
+            arr[i] = s.toFloat() / 4294967296f
+        }
+    }
+
+    fun nh(i: Int, j: Int, k: Int): Float = NOISE[(i * 73 + j * 151 + k * 211) and 511]
+
+    fun noise3(x: Float, y: Float, z: Float): Float {
+        val xi = floor(x).toInt()
+        val yi = floor(y).toInt()
+        val zi = floor(z).toInt()
+        var fx = x - xi
+        var fy = y - yi
+        var fz = z - zi
+        fx = fx * fx * (3f - 2f * fx)
+        fy = fy * fy * (3f - 2f * fy)
+        fz = fz * fz * (3f - 2f * fz)
+        val a = nh(xi, yi, zi) + (nh(xi + 1, yi, zi) - nh(xi, yi, zi)) * fx
+        val b = nh(xi, yi + 1, zi) + (nh(xi + 1, yi + 1, zi) - nh(xi, yi + 1, zi)) * fx
+        val c = nh(xi, yi, zi + 1) + (nh(xi + 1, yi, zi + 1) - nh(xi, yi, zi + 1)) * fx
+        val d = nh(xi, yi + 1, zi + 1) + (nh(xi + 1, yi + 1, zi + 1) - nh(xi, yi + 1, zi + 1)) * fx
+        val e = a + (b - a) * fy
+        val f = c + (d - c) * fy
+        return e + (f - e) * fz
+    }
+
+    fun clamp01(v: Float): Float = when {
+        v < 0f -> 0f
+        v > 1f -> 1f
+        else -> v
+    }
+
+    fun smooth(a: Float, b: Float, v: Float): Float {
+        val t = clamp01((v - a) / (b - a))
+        return t * t * (3f - 2f * t)
+    }
+}
+
+/**
+ * Exact native recreation of @molecule-lab-rushil/voice-input + live Dictation Dune
+ * ASCII scramble-glyph mound inside the pill during LISTENING & REFINING.
  */
 private class VoiceInputPillView(context: Context) : View(context) {
 
@@ -644,21 +715,22 @@ private class VoiceInputPillView(context: Context) : View(context) {
     private var rotPhase = 0f
     private var barElapsedSec = 0f
     private var listenStartMs = 0L
+    private val pillStartMs = System.currentTimeMillis()
     private val rect = RectF()
     private val sqRect = RectF()
     private val micPath = Path()
+    private val clipPath = Path()
 
     // Exact 12 independent keyframe bars matching @molecule-lab-rushil/voice-input:
     // height: [2, 3 + Math.random()*10, 3 + Math.random()*5, 2], duration: 1s, delay: i*0.05s
-    private val barH1 = FloatArray(12) { 3f + kotlin.random.Random.nextFloat() * 10f }
-    private val barH2 = FloatArray(12) { 3f + kotlin.random.Random.nextFloat() * 5f }
+    private val barH1 = FloatArray(12) { 3f + Random.nextFloat() * 10f }
+    private val barH2 = FloatArray(12) { 3f + Random.nextFloat() * 5f }
 
     private fun easeInOut(t: Float): Float {
         return if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f) * (-2f * t + 2f) / 2f
     }
 
     private fun halfTurnEase(phase: Float): Float {
-        // [0 -> 180 -> 360] with easeInOut on EACH half-turn (2000ms loop)
         return if (phase < 0.5f) {
             180f * easeInOut(phase * 2f)
         } else {
@@ -669,6 +741,10 @@ private class VoiceInputPillView(context: Context) : View(context) {
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val primaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -683,7 +759,6 @@ private class VoiceInputPillView(context: Context) : View(context) {
         typeface = Typeface.DEFAULT_BOLD
     }
 
-    // Exact 2000ms [0, 180, 360] rotation with per-half-turn ease-in-out
     private val rotateAnim = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 2000L
         repeatCount = ValueAnimator.INFINITE
@@ -696,7 +771,6 @@ private class VoiceInputPillView(context: Context) : View(context) {
         }
     }
 
-    // 1000ms wave clock driving each bar's independent [2, h1, h2, 2] 4-keyframe loop
     private val barAnim = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 1000L
         repeatCount = ValueAnimator.INFINITE
@@ -704,7 +778,7 @@ private class VoiceInputPillView(context: Context) : View(context) {
         addUpdateListener {
             if (listenStartMs == 0L) listenStartMs = System.currentTimeMillis()
             barElapsedSec = (System.currentTimeMillis() - listenStartMs) / 1000f
-            if (state == VoicePillState.LISTENING) invalidate()
+            if (state == VoicePillState.LISTENING || state == VoicePillState.REFINING) invalidate()
         }
     }
 
@@ -720,6 +794,59 @@ private class VoiceInputPillView(context: Context) : View(context) {
         super.onDetachedFromWindow()
     }
 
+    private fun drawPillDune(canvas: Canvas, d: Float, radius: Float, isRefining: Boolean) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val cw = (if (isRefining) 5.6f else 6.0f) * d
+        val ch = (if (isRefining) 7.8f else 8.2f) * d
+        val cols = (w / cw).toInt() + 1
+        val rows = (h / ch).toInt() + 1
+        val level = if (isRefining) 1.0f else (0.20f + minOf(0.75f, amplitude * 0.72f))
+        val nowSec = (System.currentTimeMillis() - pillStartMs) / 1000f
+        val tz = nowSec * (if (isRefining) 3.5f else 1.7f)
+
+        glyphPaint.textSize = (if (isRefining) 8.2f else 7.6f) * d
+        val ramp = DictationDune.RAMP
+        val dust = DictationDune.DUST
+        val rampLen = ramp.length
+
+        clipPath.reset()
+        clipPath.addRoundRect(rect, radius, radius, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(clipPath)
+
+        for (i in 0 until cols) {
+            val x = i * cw + cw * 0.5f
+            val u = abs(x - w / 2f) / (w * 0.52f)
+            val wave = if (isRefining) {
+                0.92f + 0.18f * DictationDune.noise3(i * 0.28f, tz * 0.95f, 2.1f)
+            } else {
+                maxOf(0f, 1f - u * 0.9f) * (0.65f + 0.45f * (DictationDune.noise3(x * 0.035f / d, tz * 0.85f, 3.7f) - 0.5f))
+            }
+            val maxR = rows * level * wave
+
+            for (j in 0 until rows) {
+                val y = h - j * ch - ch * 0.25f
+                val n = DictationDune.clamp01((DictationDune.noise3(i * 1.65f, j * 1.3f + 20f, tz) - 0.5f) * 1.7f + 0.5f)
+                if (j <= maxR) {
+                    val v = DictationDune.clamp01((maxR - j + 0.65f) / (if (isRefining) 2.4f else 1.6f))
+                    val idx = minOf(rampLen - 1, ((v * 0.74f + n * 0.26f) * rampLen).toInt())
+                    val a = ((if (isRefining) 0.34f + 0.58f * v else 0.14f + 0.40f * v) * 255f).toInt().coerceIn(0, 245)
+                    glyphPaint.color = if (isRefining) {
+                        if (n > 0.62f) Color.argb(a, 56, 189, 248) else Color.argb(a, 237, 237, 237)
+                    } else {
+                        Color.argb(a, 56, 189, 248)
+                    }
+                    canvas.drawText(ramp[idx].toString(), x, y, glyphPaint)
+                } else if (j - maxR < 1.8f && DictationDune.nh(i, j, (tz * 2.5f).toInt()) > 0.88f) {
+                    glyphPaint.color = Color.argb(76, 237, 237, 237)
+                    canvas.drawText(dust[(i * 7 + j * 3) % dust.length].toString(), x, y, glyphPaint)
+                }
+            }
+        }
+        canvas.restore()
+    }
+
     override fun onDraw(canvas: Canvas) {
         val d = resources.displayMetrics.density
         val pad = 1.5f * d
@@ -727,13 +854,13 @@ private class VoiceInputPillView(context: Context) : View(context) {
         val radius = rect.height() / 2f
 
         val alpha = (opacityFactor * 246).toInt().coerceIn(120, 248)
-        bgPaint.color = Color.argb(alpha, 15, 20, 30)
+        bgPaint.color = Color.argb(alpha, 18, 18, 22)
         canvas.drawRoundRect(rect, radius, radius, bgPaint)
 
         borderPaint.strokeWidth = 1.25f * d
         borderPaint.color = when (state) {
-            VoicePillState.LISTENING -> Color.parseColor("#38BDF8")
-            VoicePillState.REFINING -> Color.parseColor("#818CF8")
+            VoicePillState.LISTENING -> Color.argb(215, 56, 189, 248)
+            VoicePillState.REFINING -> Color.argb(175, 237, 237, 237)
             VoicePillState.PASTED, VoicePillState.COPIED -> Color.parseColor("#34D399")
             VoicePillState.ERROR -> Color.parseColor("#FB7185")
             VoicePillState.IDLE -> Color.argb(140, 148, 163, 184)
@@ -745,8 +872,7 @@ private class VoiceInputPillView(context: Context) : View(context) {
 
         when (state) {
             VoicePillState.IDLE -> {
-                // Crisp lucide-react Mic icon centered inside the 24x24dp slot
-                strokePaint.color = Color.parseColor("#F1F5F9")
+                strokePaint.color = Color.parseColor("#EDEDED")
                 strokePaint.strokeWidth = 1.9f * d
                 val capW = 3.1f * d
                 val capH = 5.4f * d
@@ -765,15 +891,11 @@ private class VoiceInputPillView(context: Context) : View(context) {
             }
 
             VoicePillState.LISTENING -> {
-                // Soft breathing ambient glow orbs behind the pill slot while listening
-                val orbShift = sin(rotPhase * Math.PI.toFloat() * 2f) * 14f * d
-                primaryPaint.color = Color.argb(65, 56, 189, 248)
-                canvas.drawCircle(cx - 18f * d + orbShift, cy - 3f * d, 13f * d, primaryPaint)
-                primaryPaint.color = Color.argb(58, 129, 140, 248)
-                canvas.drawCircle(cx + 18f * d - orbShift, cy + 3f * d, 11f * d, primaryPaint)
+                // Live shimmering Dictation Dune glyph mound at bottom of the pill
+                drawPillDune(canvas, d, radius, isRefining = false)
 
                 // Left 24x24dp slot: w-4 h-4 rounded-sm rotating [0, 180, 360] half-turn easeInOut
-                val slotCx = 22f * d
+                val slotCx = 24f * d
                 val halfSq = 7.5f * d
                 canvas.save()
                 canvas.rotate(halfTurnEase(rotPhase), slotCx, cy)
@@ -782,19 +904,18 @@ private class VoiceInputPillView(context: Context) : View(context) {
                 canvas.drawRoundRect(sqRect, 3.0f * d, 3.0f * d, primaryPaint)
                 canvas.restore()
 
-                // Expanding content clipped smoothly (AnimatePresence width: 0 -> auto)
                 val contentAlpha = (expandFraction * 255).toInt().coerceIn(0, 255)
                 if (contentAlpha > 15) {
                     canvas.save()
-                    canvas.clipRect(36f * d, 0f, width - 8f * d, height.toFloat())
+                    canvas.clipRect(38f * d, 0f, width - 8f * d, height.toFloat())
 
                     // 12 independent [2, 3+r1*10, 3+r2*5, 2] keyframe bars (delay = i*0.05s, dur = 1s)
                     val barCount = 12
                     val barW = 2.0f * d
-                    val gap = 2.4f * d
-                    var bx = 42f * d
+                    val gap = 2.5f * d
+                    var bx = 44f * d
                     val boost = 0.55f + 0.85f * amplitude.coerceIn(0f, 1f)
-                    primaryPaint.color = Color.argb(contentAlpha, 56, 189, 248)
+                    primaryPaint.color = Color.argb(contentAlpha, 237, 237, 237)
                     for (i in 0 until barCount) {
                         val t = barElapsedSec - i * 0.05f
                         val hDp = if (t < 0f) {
@@ -814,28 +935,32 @@ private class VoiceInputPillView(context: Context) : View(context) {
                         bx += barW + gap
                     }
 
-                    // MM:SS timer (text-xs text-muted-foreground w-10 text-center)
                     val mins = elapsedSeconds / 60
                     val secs = elapsedSeconds % 60
-                    timerPaint.color = Color.argb(contentAlpha, 148, 163, 184)
+                    timerPaint.color = Color.argb(contentAlpha, 203, 213, 225)
                     timerPaint.textSize = 11.5f * d
-                    canvas.drawText(String.format("%02d:%02d", mins, secs), width - 29f * d, cy + 4f * d, timerPaint)
+                    canvas.drawText(String.format("%02d:%02d", mins, secs), width - 30f * d, cy + 4f * d, timerPaint)
 
                     canvas.restore()
                 }
             }
 
             VoicePillState.REFINING -> {
-                val spinnerCx = 23f * d
+                // Fill the ENTIRE floating pill with swirling Dictation Dune scramble glyphs!
+                drawPillDune(canvas, d, radius, isRefining = true)
+
+                val spinnerCx = cx - 28f * d
                 val spinAngle = (rotPhase * 720f) % 360f
-                strokePaint.color = Color.parseColor("#38BDF8")
+                strokePaint.color = Color.parseColor("#EDEDED")
                 strokePaint.strokeWidth = 2.2f * d
                 sqRect.set(spinnerCx - 7.5f * d, cy - 7.5f * d, spinnerCx + 7.5f * d, cy + 7.5f * d)
                 canvas.drawArc(sqRect, spinAngle, 250f, false, strokePaint)
 
-                labelPaint.textSize = 12.5f * d
-                labelPaint.color = Color.parseColor("#E0F2FE")
+                labelPaint.textSize = 13f * d
+                labelPaint.color = Color.parseColor("#FFFFFF")
+                labelPaint.setShadowLayer(6f * d, 0f, 1f * d, Color.argb(230, 0, 0, 0))
                 canvas.drawText("Refining", cx + 10f * d, cy + 4.5f * d, labelPaint)
+                labelPaint.clearShadowLayer()
             }
 
             VoicePillState.PASTED -> {
@@ -860,53 +985,206 @@ private class VoiceInputPillView(context: Context) : View(context) {
 }
 
 /**
- * Full-screen non-touchable transparent Bezier fly-to-cursor animation:
- * Sends a sleek glowing pill + 3 condensed word-streak particles curving rapidly
- * from the floating VoiceInput button directly to the cursor position in 340ms,
- * merging with a soft ripple burst right where the words appear.
+ * Full-screen non-touchable Dictation Dune flowing-water grain flight:
+ * Samples real letter pixels of the dictated preview text, launches up to 240 ASCII scramble
+ * grains (RAMP + DUST) out of the floating pill mound along exact cubic-bezier curves
+ * (e = 1 - (1 - u^1.4)^2.3), draws motion-blur streaks, settles with exponential jitter,
+ * and sharpens smeared preview text directly at the cursor position.
  */
-private class FlyToCursorView(
+private class DictationDuneFlightView(
     context: Context,
     private val start: PointF,
     private val end: PointF,
-    private val isPaste: Boolean,
+    rawText: String,
+    durationMs: Long,
 ) : View(context) {
 
-    private var progress = 0f
-    private val ctrl = PointF(
-        (start.x + end.x) / 2f,
-        minOf(start.y, end.y) - 110f,
+    private class Grain(
+        val sx: Float,
+        val sy: Float,
+        val cx: Float,
+        val cy: Float,
+        val tx: Float,
+        val ty: Float,
+        val t0: Float,
+        val dur: Float,
+        val jx: Float,
+        val jy: Float,
+        val ch: String,
+        val isCyan: Boolean,
     )
+
+    private val d = resources.displayMetrics.density
+    private val preview: String = rawText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.take(7).joinToString(" ").take(42)
+    private val durSec: Float = (durationMs / 1000f).coerceIn(0.72f, 1.55f)
+    private val totalSec: Float = durSec + 0.42f
+    private var elapsedSec: Float = 0f
+
+    private val grains = mutableListOf<Grain>()
+    private var boxLeft = end.x
+    private var boxTop = end.y
+    private var textH = 28f * d
+    private val textPx = 16f * d
 
     private val streakPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
+        strokeWidth = 1.25f * d
         strokeCap = Paint.Cap.ROUND
     }
-    private val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-
-    private fun bezier(t: Float): PointF {
-        val u = 1f - t
-        return PointF(
-            u * u * start.x + 2 * u * t * ctrl.x + t * t * end.x,
-            u * u * start.y + 2 * u * t * ctrl.y + t * t * end.y,
-        )
+    private val grainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = 9.2f * d
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.0f * d
+    }
+    private val previewPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.LEFT
+        textSize = textPx
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+    }
+    private val smearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.LEFT
+        textSize = textPx
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            maskFilter = BlurMaskFilter(3.6f * d, BlurMaskFilter.Blur.NORMAL)
+        }
     }
 
-    private val orbPalette = arrayOf(
-        intArrayOf(56, 189, 248),  // Sky Cyan
-        intArrayOf(34, 211, 238),  // Electric Cyan
-        intArrayOf(129, 140, 248), // Soft Indigo
-        intArrayOf(167, 139, 250), // Violet
-        intArrayOf(52, 211, 153),  // Emerald
-    )
+    private val pa = FloatArray(2)
+    private val pb = FloatArray(2)
+
+    init {
+        buildGrains()
+    }
+
+    private fun gauss(): Float = (Random.nextFloat() + Random.nextFloat() + Random.nextFloat() - 1.5f) / 1.5f
+
+    private fun buildGrains() {
+        val dm = resources.displayMetrics
+        val swScreen = dm.widthPixels.toFloat()
+        val shScreen = dm.heightPixels.toFloat()
+        val safePreview = preview.ifEmpty { "text" }
+
+        val gStep = 2.6f * d
+        val measuredW = previewPaint.measureText(safePreview)
+        val textW = measuredW.coerceIn(60f * d, 320f * d)
+        textH = 26f * d
+
+        val sw = (textW / gStep).toInt().coerceAtLeast(8) + 2
+        val sh = (textH / gStep).toInt().coerceAtLeast(6) + 2
+
+        val samp = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
+        val sc = Canvas(samp)
+        val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = textPx / gStep
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
+        val fm = sp.fontMetrics
+        val baseY = (sh - (fm.descent + fm.ascent)) / 2f
+        sc.drawText(safePreview, 1f, baseY, sp)
+
+        val pixels = IntArray(sw * sh)
+        samp.getPixels(pixels, 0, sw, 0, 0, sw, sh)
+        samp.recycle()
+
+        val ptsX = mutableListOf<Float>()
+        val ptsY = mutableListOf<Float>()
+        for (py in 0 until sh) {
+            val rowOff = py * sw
+            for (px in 0 until sw) {
+                if (((pixels[rowOff + px] ushr 24) and 0xFF) > 72) {
+                    ptsX.add(px * gStep)
+                    ptsY.add(py * gStep)
+                }
+            }
+        }
+
+        val maxG = 240
+        val count = ptsX.size
+        val pickIndices: List<Int> = if (count > maxG) {
+            List(maxG) { k -> (((k + Random.nextFloat()) / maxG) * count).toInt().coerceIn(0, count - 1) }
+        } else if (count > 0) {
+            (0 until count).toList()
+        } else {
+            List(70) { k ->
+                ptsX.add((k / 70f) * textW)
+                ptsY.add(textH / 2f + gauss() * 4f * d)
+                k
+            }
+        }
+
+        boxLeft = (end.x - 4f * d).coerceIn(18f * d, (swScreen - textW - 18f * d).coerceAtLeast(18f * d))
+        boxTop = (end.y - textH / 2f).coerceIn(24f * d, (shScreen - textH - 24f * d).coerceAtLeast(24f * d))
+
+        val ramp = DictationDune.RAMP
+        val dust = DictationDune.DUST
+        for (idx in pickIndices) {
+            val lx = ptsX[idx]
+            val ly = ptsY[idx]
+            val tx = boxLeft + lx
+            val ty = boxTop + ly
+            val sx = start.x + gauss() * 38f * d
+            val sy = start.y + gauss() * 12f * d
+            val lead = (lx / maxOf(1f, textW)).coerceIn(0f, 1f)
+            val dist = hypot(tx - sx, ty - sy)
+            val isDust = Random.nextFloat() > 0.82f
+            val ch = if (isDust) {
+                dust[Random.nextInt(dust.length)].toString()
+            } else {
+                ramp[Random.nextInt(ramp.length)].toString()
+            }
+            val cx = sx + (tx - sx) * (0.22f + 0.24f * Random.nextFloat()) + gauss() * 18f * d
+            val cy = minOf(sy, ty) - 42f * d - minOf(115f * d, dist * 0.16f) + gauss() * 16f * d
+
+            grains.add(
+                Grain(
+                    sx = sx, sy = sy, cx = cx, cy = cy, tx = tx, ty = ty,
+                    t0 = lead * (durSec * 0.28f) + Random.nextFloat() * (durSec * 0.16f),
+                    dur = durSec * 0.34f + (dist / swScreen.coerceAtLeast(1f)) * 0.14f + Random.nextFloat() * 0.08f,
+                    jx = gauss() * 5.0f * d,
+                    jy = gauss() * 2.5f * d,
+                    ch = ch,
+                    isCyan = Random.nextFloat() <= 0.38f,
+                )
+            )
+        }
+    }
+
+    private fun grainPos(g: Grain, t: Float, out: FloatArray): Int {
+        val u = (t - g.t0) / g.dur
+        if (u >= 1f) {
+            val k = 1f - exp(-(t - g.t0 - g.dur) * 13f)
+            out[0] = g.tx + g.jx * (1f - k)
+            out[1] = g.ty + g.jy * (1f - k)
+            return 2
+        }
+        if (u <= 0f) {
+            out[0] = g.sx
+            out[1] = g.sy
+            return 0
+        }
+        // Exact Louis Studios Dictation Dune easing curve: e = 1 - (1 - u^1.4)^2.3
+        val e = 1f - (1f - u.pow(1.4f)).coerceIn(0f, 1f).pow(2.3f)
+        val a = (1f - e) * (1f - e)
+        val b = 2f * (1f - e) * e
+        val c = e * e
+        out[0] = a * g.sx + b * g.cx + c * (g.tx + g.jx)
+        out[1] = a * g.sy + b * g.cy + c * (g.ty + g.jy)
+        return 1
+    }
 
     fun start(onDone: () -> Unit) {
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 460L
+        ValueAnimator.ofFloat(0f, totalSec).apply {
+            duration = (totalSec * 1000f).toLong()
             interpolator = LinearInterpolator()
             addUpdateListener {
-                progress = it.animatedFraction
+                elapsedSec = it.animatedValue as Float
                 invalidate()
             }
             addListener(object : AnimatorListenerAdapter() {
@@ -918,66 +1196,57 @@ private class FlyToCursorView(
         }
     }
 
-    private fun easeOutCubic(t: Float): Float {
-        val inv = 1f - t
-        return 1f - inv * inv * inv
-    }
-
     override fun onDraw(canvas: Canvas) {
-        val d = resources.displayMetrics.density
-        val midX = (start.x + end.x) / 2f
-        val midY = (start.y + end.y) / 2f
+        val t = elapsedSec
+        val fadeOut = 1f - DictationDune.smooth(durSec + 0.08f, totalSec, t)
+        val dotFade = 1f - DictationDune.smooth(durSec * 0.72f, durSec + 0.06f, t)
 
-        // 5 distinct glowing orbs converging along curved Bezier arcs straight to the cursor
-        for (i in orbPalette.indices) {
-            val delay = i * 0.045f
-            val rawT = (progress - delay) / 0.72f
-            if (rawT <= 0f || rawT >= 1.05f) continue
-            val t = easeOutCubic(rawT.coerceIn(0f, 1f))
-            val spread = (i - 2) * 52f * d
-            val cPt = PointF(midX + spread * 0.65f, midY - 82f * d - abs(spread) * 0.5f)
+        // 1) Flowing water scramble grains + motion-blur streaks
+        for (i in 0 until grains.size) {
+            val g = grains[i]
+            val st = grainPos(g, t, pa)
+            if (st == 0) continue
+            val r = if (g.isCyan) 56 else 237
+            val gr = if (g.isCyan) 189 else 237
+            val b = if (g.isCyan) 248 else 237
 
-            val u = 1f - t
-            val hx = u * u * start.x + 2 * u * t * cPt.x + t * t * end.x
-            val hy = u * u * start.y + 2 * u * t * cPt.y + t * t * end.y
-            val tt = (t - 0.18f).coerceAtLeast(0f)
-            val ut = 1f - tt
-            val tx = ut * ut * start.x + 2 * ut * tt * cPt.x + tt * tt * end.x
-            val ty = ut * ut * start.y + 2 * ut * tt * cPt.y + tt * tt * end.y
-
-            val rgb = orbPalette[i]
-            val alpha = (1f - ((rawT - 0.72f).coerceAtLeast(0f) / 0.33f)).coerceIn(0f, 1f)
-            val r = rgb[0]; val g = rgb[1]; val b = rgb[2]
-
-            streakPaint.shader = LinearGradient(
-                tx, ty, hx, hy,
-                Color.argb(0, r, g, b),
-                Color.argb((alpha * 215).toInt(), r, g, b),
-                Shader.TileMode.CLAMP,
-            )
-            val baseR = (if (i == 2) 9f else 6.5f) * d
-            streakPaint.strokeWidth = baseR * 0.9f
-            canvas.drawLine(tx, ty, hx, hy, streakPaint)
-            streakPaint.shader = null
-
-            // Outer glow + bright white orb core
-            orbPaint.color = Color.argb((alpha * 95).toInt(), r, g, b)
-            canvas.drawCircle(hx, hy, baseR * 2.0f, orbPaint)
-            orbPaint.color = Color.argb((alpha * 240).toInt(), r, g, b)
-            canvas.drawCircle(hx, hy, baseR * 0.95f, orbPaint)
-            orbPaint.color = Color.argb((alpha * 255).toInt(), 255, 255, 255)
-            canvas.drawCircle(hx, hy, baseR * 0.4f, orbPaint)
+            if (st == 1) {
+                grainPos(g, t - 0.014f, pb)
+                val sp = hypot(pa[0] - pb[0], pa[1] - pb[1])
+                if (sp > 1.8f * d) {
+                    val sa = (minOf(0.42f, 0.1f + sp / (26f * d)) * 255f).toInt().coerceIn(0, 140)
+                    streakPaint.color = Color.argb(sa, r, gr, b)
+                    canvas.drawLine(pb[0], pb[1], pa[0], pa[1], streakPaint)
+                }
+                grainPaint.color = Color.argb(235, r, gr, b)
+                canvas.drawText(g.ch, pa[0], pa[1], grainPaint)
+            } else if (dotFade > 0.01f) {
+                dotPaint.color = Color.argb((0.85f * dotFade * 255f).toInt().coerceIn(0, 230), r, gr, b)
+                canvas.drawRect(pa[0] - 1.0f * d, pa[1] - 1.0f * d, pa[0] + 1.0f * d, pa[1] + 1.0f * d, dotPaint)
+            }
         }
 
-        // Combining emerald/cyan burst right at the cursor
-        if (progress > 0.62f) {
-            val bt = ((progress - 0.62f) / 0.38f).coerceIn(0f, 1f)
-            val bAlpha = ((1f - bt) * 230).toInt().coerceIn(0, 230)
-            orbPaint.color = Color.argb((bAlpha * 0.55f).toInt(), 52, 211, 153)
-            canvas.drawCircle(end.x, end.y, (8f + bt * 30f) * d, orbPaint)
-            ripplePaint.color = Color.argb(bAlpha, 52, 211, 153)
-            ripplePaint.strokeWidth = (2.8f * (1f - bt * 0.6f)) * d
-            canvas.drawCircle(end.x, end.y, (6f + bt * 32f) * d, ripplePaint)
+        // 2) Smear-to-sharp preview text emerging right at the cursor as grains land!
+        val textOp = DictationDune.smooth(durSec * 0.56f, durSec * 0.84f, t) * fadeOut
+        val blurAmt = 1f - DictationDune.smooth(durSec * 0.65f, durSec * 0.96f, t)
+        if (textOp > 0.02f && preview.isNotEmpty()) {
+            val fm = previewPaint.fontMetrics
+            val textBaseY = boxTop + (textH - (fm.descent + fm.ascent)) / 2f
+            if (blurAmt > 0.05f) {
+                val sa = (textOp * blurAmt * 210f).toInt().coerceIn(0, 210)
+                smearPaint.color = Color.argb(sa, 237, 237, 237)
+                canvas.drawText(preview, boxLeft + 2f * d, textBaseY, smearPaint)
+            }
+            val ca = (textOp * (1f - blurAmt * 0.65f) * 255f).toInt().coerceIn(0, 255)
+            previewPaint.color = Color.argb(ca, 237, 237, 237)
+            canvas.drawText(preview, boxLeft + 2f * d, textBaseY, previewPaint)
+        }
+
+        // 3) Soft emerald arrival ring right at cursor
+        val glowT = DictationDune.smooth(durSec * 0.58f, durSec * 0.95f, t)
+        if (glowT > 0f && fadeOut > 0f) {
+            ringPaint.color = Color.argb((0.36f * glowT * fadeOut * 255f).toInt().coerceIn(0, 120), 52, 211, 153)
+            canvas.drawCircle(end.x, end.y, (6f + glowT * 20f) * d, ringPaint)
         }
     }
 }

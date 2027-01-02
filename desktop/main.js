@@ -59,9 +59,9 @@ let pillState = "idle"; // idle | listening | refining | done
 let downloading = false;
 
 const PILL_IDLE_W = 56;
-const PILL_LISTEN_W = 192;
-const PILL_REFINE_W = 132;
-const PILL_H = 56;
+const PILL_LISTEN_W = 196;
+const PILL_REFINE_W = 204;
+const PILL_H = 58;
 
 function sendHook(obj) {
   if (hookProc && hookProc.stdin && !hookProc.stdin.destroyed) {
@@ -371,10 +371,13 @@ ipcMain.on("open-hub", () => createHubWindow());
 
 ipcMain.handle("deliver-text", async (_, { text, rawText, lang, style }) => {
   const clean = (text || "").trim();
-  dlog("deliver-text len=" + clean.length + " caret=" + cursorState.caretX + "," + cursorState.caretY);
+  const wordCount = clean ? clean.split(/\s+/).filter(Boolean).length : 0;
+  // Adaptive duration scaled to text length so grain flight feels fluid for short & long dictation
+  const durationMs = Math.max(720, Math.min(1550, 680 + wordCount * 38));
+  dlog("deliver-text len=" + clean.length + " words=" + wordCount + " dur=" + durationMs + "ms caret=" + cursorState.caretX + "," + cursorState.caretY);
   if (!clean) return { ok: false };
 
-  // Trigger full-screen curved 5-orb convergence animation pill -> exact caret!
+  // Trigger full-screen Dictation Dune scramble-grain flight pill -> exact caret!
   if (pillWin && orbsWin && !orbsWin.isDestroyed()) {
     const pb = pillWin.getBounds();
     const startX = pb.x + pb.width / 2;
@@ -386,16 +389,19 @@ ipcMain.handle("deliver-text", async (_, { text, rawText, lang, style }) => {
     orbsWin.showInactive();
     setTimeout(() => {
       if (orbsWin && !orbsWin.isDestroyed()) {
-        orbsWin.webContents.send("fly-orbs", { startX, startY, endX, endY });
+        orbsWin.webContents.send("fly-orbs", { startX, startY, endX, endY, text: clean, durationMs });
       }
-    }, 20);
+    }, 18);
     setTimeout(() => {
       if (orbsWin && !orbsWin.isDestroyed()) orbsWin.hide();
-    }, 760);
+    }, durationMs + 520);
   }
 
-  // TRUE DIRECT TYPING via Win32 SendInput(KEYEVENTF_UNICODE) — ZERO clipboard usage!
-  sendHook({ cmd: "type", text: clean });
+  // Type directly into active cursor as grains land & sharpen (zero clipboard!)
+  const typeDelay = Math.round(Math.min(720, durationMs * 0.62));
+  setTimeout(() => {
+    sendHook({ cmd: "type", text: clean });
+  }, typeDelay);
 
   // Save to history
   history.unshift({
@@ -410,7 +416,7 @@ ipcMain.handle("deliver-text", async (_, { text, rawText, lang, style }) => {
   writeJson(HISTORY_PATH, history);
   hubWin?.webContents.send("history-updated", history);
 
-  return { ok: true };
+  return { ok: true, durationMs };
 });
 
 const LOG_PATH = path.join(app.getPath("userData"), "debug.log");

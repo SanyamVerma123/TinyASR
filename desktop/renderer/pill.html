@@ -12,81 +12,72 @@
     font-family: "Inter", "Segoe UI", system-ui, sans-serif;
   }
 
-  /* Ambient breathing glow orbs behind the pill (only visible while listening / refining) */
-  .orb-wrap {
+  .wrap {
     position: relative;
     display: flex; align-items: center; justify-content: center;
     width: 100%; height: 100%;
   }
-  .ambient-orb {
-    position: absolute;
-    border-radius: 9999px;
-    filter: blur(8px);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.35s ease;
-  }
-  .orb-wrap.listening .ambient-orb,
-  .orb-wrap.refining .ambient-orb { opacity: 0.72; }
 
-  .orb-1 {
-    width: 24px; height: 24px;
-    background: radial-gradient(circle, rgba(56,189,248,0.9), rgba(56,189,248,0));
-    animation: orbitA 2.8s ease-in-out infinite;
-  }
-  .orb-2 {
-    width: 20px; height: 20px;
-    background: radial-gradient(circle, rgba(129,140,248,0.9), rgba(129,140,248,0));
-    animation: orbitB 3.2s ease-in-out infinite;
-  }
-  @keyframes orbitA {
-    0%, 100% { transform: translate(-24px, -6px) scale(0.85); }
-    50%      { transform: translate(26px, 6px) scale(1.15); }
-  }
-  @keyframes orbitB {
-    0%, 100% { transform: translate(22px, -5px) scale(1.1); }
-    50%      { transform: translate(-22px, 5px) scale(0.8); }
-  }
-
-  /* Exact @molecule-lab-rushil/voice-input Pill */
   .pill {
     position: relative;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 8px;
-    height: 42px;
+    padding: 8px 10px;
+    height: 46px;
     border-radius: 9999px;
-    background: rgba(15, 20, 30, 0.94);
-    border: 1.25px solid rgba(148, 163, 184, 0.52);
+    background: rgba(18, 18, 22, 0.94);
+    border: 1.2px solid rgba(148, 163, 184, 0.42);
     cursor: pointer;
-    transition: border-color 0.25s ease, box-shadow 0.25s ease, width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+    overflow: hidden;
+    transition: border-color 0.25s ease, box-shadow 0.25s ease, width 0.38s cubic-bezier(0.22, 1, 0.36, 1), height 0.3s ease;
     backdrop-filter: blur(14px);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.52);
   }
-  .orb-wrap.listening .pill {
-    border-color: #38BDF8;
-    box-shadow: 0 0 18px rgba(56, 189, 248, 0.35), 0 6px 20px rgba(0, 0, 0, 0.5);
+  .wrap.listening .pill {
+    border-color: rgba(56, 189, 248, 0.85);
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.26), 0 8px 24px rgba(0, 0, 0, 0.52);
   }
-  .orb-wrap.refining .pill {
-    border-color: #818CF8;
-    box-shadow: 0 0 18px rgba(129, 140, 248, 0.35);
+  .wrap.refining .pill {
+    width: calc(100% - 12px);
+    height: 50px;
+    border-color: rgba(237, 237, 237, 0.62);
+    box-shadow: 0 0 20px rgba(56, 189, 248, 0.22), 0 8px 24px rgba(0, 0, 0, 0.58);
   }
-  .orb-wrap.done .pill {
+  .wrap.done .pill {
     border-color: #34D399;
-    box-shadow: 0 0 16px rgba(52, 211, 153, 0.4);
+    box-shadow: 0 0 16px rgba(52, 211, 153, 0.35);
   }
 
-  /* h-6 w-6 icon slot */
+  /* Live Dictation Dune scramble-glyph mound canvas inside the pill */
+  #duneCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0;
+    transition: opacity 0.25s ease;
+  }
+  .wrap.listening #duneCanvas { opacity: 0.52; }
+  .wrap.refining #duneCanvas { opacity: 0.96; }
+
+  .fg {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
   .icon-slot {
     width: 24px; height: 24px;
     display: flex; align-items: center; justify-content: center;
     flex-shrink: 0;
   }
 
-  /* EXACT w-4 h-4 bg-primary rounded-sm, rotate: [0, 180, 360], duration: 2s, easeInOut */
   .rotating-square {
-    width: 16px; height: 16px;
+    width: 15px; height: 15px;
     border-radius: 3px;
     background: #38BDF8;
     animation: squareSpin 2s infinite;
@@ -97,19 +88,15 @@
     100% { transform: rotate(360deg); }
   }
 
-  /* Refining circular spinner */
   .spinner {
-    width: 16px; height: 16px;
+    width: 15px; height: 15px;
     border-radius: 9999px;
-    border: 2.2px solid rgba(56, 189, 248, 0.2);
-    border-top-color: #38BDF8;
-    animation: spinCircle 0.75s linear infinite;
+    border: 2px solid rgba(237, 237, 237, 0.25);
+    border-top-color: #ededed;
+    animation: spinCircle 0.72s linear infinite;
   }
-  @keyframes spinCircle {
-    to { transform: rotate(360deg); }
-  }
+  @keyframes spinCircle { to { transform: rotate(360deg); } }
 
-  /* Expanding panel (AnimatePresence opacity/width/marginLeft: 0 -> auto/8px) */
   .expand {
     display: flex;
     align-items: center;
@@ -117,12 +104,9 @@
     margin-left: 8px;
     overflow: hidden;
     white-space: nowrap;
-    opacity: 1;
-    transition: opacity 0.3s ease;
   }
-  .expand.hidden { display: none; opacity: 0; }
+  .expand.hidden { display: none; }
 
-  /* EXACT 12 frequency bars: w-0.5 (2px), gap-0.5 (2px), rounded-full */
   .bars {
     display: flex;
     align-items: center;
@@ -134,8 +118,7 @@
     width: 2px;
     height: 2px;
     border-radius: 9999px;
-    background: #38BDF8;
-    transition: height 0.08s ease;
+    background: #ededed;
   }
 
   .timer {
@@ -148,43 +131,46 @@
   .status-label {
     font-size: 12.5px;
     font-weight: 600;
-    color: #E0F2FE;
+    color: #ededed;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
     padding-right: 4px;
   }
 </style>
 </head>
 <body>
-<div class="orb-wrap idle" id="wrap">
-  <div class="ambient-orb orb-1"></div>
-  <div class="ambient-orb orb-2"></div>
-
+<div class="wrap idle" id="wrap">
   <div class="pill" id="pill" title="Click or press Alt on any text box to speak">
-    <div class="icon-slot" id="iconSlot">
-      <!-- lucide-react Mic -->
-      <svg id="micIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#F1F5F9" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
-        <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-        <line x1="12" x2="12" y1="19" y2="22"/>
-      </svg>
-      <div id="rotSquare" class="rotating-square" style="display:none"></div>
-      <div id="spinner" class="spinner" style="display:none"></div>
-    </div>
+    <canvas id="duneCanvas"></canvas>
+    <div class="fg">
+      <div class="icon-slot">
+        <svg id="micIcon" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#ededed" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+          <line x1="12" x2="12" y1="19" y2="22"/>
+        </svg>
+        <div id="rotSquare" class="rotating-square" style="display:none"></div>
+        <div id="spinner" class="spinner" style="display:none"></div>
+      </div>
 
-    <div class="expand hidden" id="listenPanel">
-      <div class="bars" id="bars"></div>
-      <div class="timer" id="timer">00:00</div>
-    </div>
+      <div class="expand hidden" id="listenPanel">
+        <div class="bars" id="bars"></div>
+        <div class="timer" id="timer">00:00</div>
+      </div>
 
-    <div class="expand hidden" id="refinePanel">
-      <div class="status-label">Refining</div>
+      <div class="expand hidden" id="refinePanel">
+        <div class="status-label">Refining</div>
+      </div>
     </div>
   </div>
 </div>
 
 <script src="refiner.js"></script>
+<script src="voice-enhancer.js"></script>
 <script>
 const wrap = document.getElementById("wrap");
 const pill = document.getElementById("pill");
+const duneCanvas = document.getElementById("duneCanvas");
+const dctx = duneCanvas.getContext("2d");
 const micIcon = document.getElementById("micIcon");
 const rotSquare = document.getElementById("rotSquare");
 const spinner = document.getElementById("spinner");
@@ -193,8 +179,82 @@ const refinePanel = document.getElementById("refinePanel");
 const barsEl = document.getElementById("bars");
 const timerEl = document.getElementById("timer");
 
-// EXACT 12 independent keyframe bars matching @molecule-lab-rushil/voice-input:
-// height: [2, 3 + rand * 10, 3 + rand * 5, 2], duration: 1s, delay: i * 0.05s, easeInOut
+// ==================== Dictation Dune Exact Noise & Glyph Mound ====================
+const RAMP = "/|()1?jtfrxnuvczYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+const DUST = ";:+~=-'";
+const MONO = 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace';
+const NOISE = (() => {
+  const t = new Float32Array(512);
+  let s = 1234567;
+  for (let i = 0; i < 512; i++) { s = (s * 1664525 + 1013904223) >>> 0; t[i] = s / 4294967296; }
+  return t;
+})();
+const nh = (i, j, k) => NOISE[(i * 73 + j * 151 + k * 211) & 511];
+function noise3(x, y, z) {
+  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+  let fx = x - xi, fy = y - yi, fz = z - zi;
+  fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy); fz = fz * fz * (3 - 2 * fz);
+  const a = nh(xi, yi, zi) + (nh(xi + 1, yi, zi) - nh(xi, yi, zi)) * fx;
+  const b = nh(xi, yi + 1, zi) + (nh(xi + 1, yi + 1, zi) - nh(xi, yi + 1, zi)) * fx;
+  const c = nh(xi, yi, zi + 1) + (nh(xi + 1, yi, zi + 1) - nh(xi, yi, zi + 1)) * fx;
+  const d = nh(xi, yi + 1, zi + 1) + (nh(xi + 1, yi + 1, zi + 1) - nh(xi, yi + 1, zi + 1)) * fx;
+  return (a + (b - a) * fy) + ((c + (d - c) * fy) - (a + (b - a) * fy)) * fz;
+}
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+
+function drawPillDune(nowSec) {
+  const rect = pill.getBoundingClientRect();
+  const W = Math.max(10, Math.round(rect.width));
+  const H = Math.max(10, Math.round(rect.height));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (duneCanvas.width !== W * dpr || duneCanvas.height !== H * dpr) {
+    duneCanvas.width = W * dpr; duneCanvas.height = H * dpr;
+  }
+  dctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  dctx.clearRect(0, 0, W, H);
+  if (state !== "listening" && state !== "refining") return;
+
+  const isRefining = state === "refining";
+  const cw = isRefining ? 5.2 : 5.8, ch = isRefining ? 7.6 : 8.2;
+  const cols = Math.ceil(W / cw);
+  const rows = Math.ceil(H / ch);
+  const level = isRefining ? 1.0 : (0.20 + Math.min(0.75, liveAmp * 0.72));
+  const tz = nowSec * (isRefining ? 3.6 : 1.7);
+
+  dctx.font = `600 ${isRefining ? 8.2 : 7.8}px ${MONO}`;
+  dctx.textAlign = "center";
+  dctx.textBaseline = "middle";
+
+  for (let i = 0; i < cols; i++) {
+    const x = i * cw + cw * 0.5;
+    const u = Math.abs(x - W / 2) / (W * 0.52);
+    const wave = isRefining
+      ? 0.92 + 0.18 * noise3(i * 0.28, tz * 0.95, 2.1)
+      : Math.max(0, 1 - u * 0.9) * (0.65 + 0.45 * (noise3(x * 0.035, tz * 0.85, 3.7) - 0.5));
+    const maxR = rows * level * wave;
+
+    for (let j = 0; j < rows; j++) {
+      const y = H - j * ch - ch * 0.5;
+      const n = clamp01((noise3(i * 1.65, j * 1.3 + 20, tz) - 0.5) * 1.7 + 0.5);
+      if (j <= maxR) {
+        const v = clamp01((maxR - j + 0.65) / (isRefining ? 2.4 : 1.6));
+        const idx = Math.min(RAMP.length - 1, Math.floor((v * 0.74 + n * 0.26) * RAMP.length));
+        dctx.fillStyle = isRefining
+          ? (n > 0.62 ? "#38BDF8" : "#ededed")
+          : "#38BDF8";
+        dctx.globalAlpha = (isRefining ? 0.36 + 0.60 * v : 0.16 + 0.48 * v);
+        dctx.fillText(RAMP[idx], x, y);
+      } else if (j - maxR < 1.8 && nh(i, j, Math.floor(tz * 2.5)) > 0.88) {
+        dctx.fillStyle = "#ededed";
+        dctx.globalAlpha = 0.30;
+        dctx.fillText(DUST[(i * 7 + j * 3) % DUST.length], x, y);
+      }
+    }
+  }
+  dctx.globalAlpha = 1;
+}
+
+// ==================== 12 Independent Bars (VoiceInput) ====================
 const barNodes = [];
 const barSpecs = [];
 for (let i = 0; i < 12; i++) {
@@ -202,16 +262,9 @@ for (let i = 0; i < 12; i++) {
   b.className = "bar";
   barsEl.appendChild(b);
   barNodes.push(b);
-  barSpecs.push({
-    h1: 3 + Math.random() * 10,
-    h2: 3 + Math.random() * 5,
-    delay: i * 0.05,
-  });
+  barSpecs.push({ h1: 3 + Math.random() * 10, h2: 3 + Math.random() * 5, delay: i * 0.05 });
 }
-
-function easeInOut(t) {
-  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-}
+const easeInOut = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 
 let state = "idle";
 let startTimeMs = 0;
@@ -219,34 +272,33 @@ let timerInterval = null;
 let animRaf = null;
 let liveAmp = 0;
 let config = { lang: "en", style: "clean", autoGrammar: true };
+const enhancer = new window.TinyFlowVoiceEnhancer(16000);
 
-// Independent 4-keyframe bounce loop for all 12 bars
-function animateBars(now) {
-  if (state !== "listening") return;
+function tickAnim(now) {
+  if (state !== "listening" && state !== "refining") return;
   const elapsed = (now - startTimeMs) / 1000;
-  const boost = 0.55 + Math.min(1, liveAmp) * 0.85;
-  for (let i = 0; i < 12; i++) {
-    const sp = barSpecs[i];
-    const t = elapsed - sp.delay;
-    let h = 2;
-    if (t >= 0) {
-      const cycle = t % 1.0; // duration: 1s
-      if (cycle < 1 / 3) {
-        h = 2 + (sp.h1 * boost - 2) * easeInOut(cycle * 3);
-      } else if (cycle < 2 / 3) {
-        h = sp.h1 * boost + (sp.h2 * boost - sp.h1 * boost) * easeInOut((cycle - 1 / 3) * 3);
-      } else {
-        h = sp.h2 * boost + (2 - sp.h2 * boost) * easeInOut((cycle - 2 / 3) * 3);
+  if (state === "listening") {
+    const boost = 0.55 + Math.min(1, liveAmp) * 0.85;
+    for (let i = 0; i < 12; i++) {
+      const sp = barSpecs[i];
+      const t = elapsed - sp.delay;
+      let h = 2;
+      if (t >= 0) {
+        const cycle = t % 1.0;
+        if (cycle < 1 / 3) h = 2 + (sp.h1 * boost - 2) * easeInOut(cycle * 3);
+        else if (cycle < 2 / 3) h = sp.h1 * boost + (sp.h2 * boost - sp.h1 * boost) * easeInOut((cycle - 1 / 3) * 3);
+        else h = sp.h2 * boost + (2 - sp.h2 * boost) * easeInOut((cycle - 2 / 3) * 3);
       }
+      barNodes[i].style.height = Math.max(2, Math.min(18, h)).toFixed(1) + "px";
     }
-    barNodes[i].style.height = Math.max(2, Math.min(18, h)).toFixed(1) + "px";
   }
-  animRaf = requestAnimationFrame(animateBars);
+  drawPillDune(now / 1000);
+  animRaf = requestAnimationFrame(tickAnim);
 }
 
 function setUiState(next) {
   state = next;
-  wrap.className = "orb-wrap " + next;
+  wrap.className = "wrap " + next;
   micIcon.style.display = next === "idle" ? "block" : "none";
   rotSquare.style.display = next === "listening" ? "block" : "none";
   spinner.style.display = next === "refining" ? "block" : "none";
@@ -257,38 +309,31 @@ function setUiState(next) {
   clearInterval(timerInterval);
   cancelAnimationFrame(animRaf);
 
-  if (next === "listening") {
-    startTimeMs = performance.now();
-    let secs = 0;
-    timerEl.textContent = "00:00";
-    timerInterval = setInterval(() => {
-      secs++;
-      const m = String(Math.floor(secs / 60)).padStart(2, "0");
-      const s = String(secs % 60).padStart(2, "0");
-      timerEl.textContent = `${m}:${s}`;
-    }, 1000);
-    animRaf = requestAnimationFrame(animateBars);
+  if (next === "listening" || next === "refining") {
+    if (next === "listening") {
+      startTimeMs = performance.now();
+      let secs = 0;
+      timerEl.textContent = "00:00";
+      timerInterval = setInterval(() => {
+        secs++;
+        timerEl.textContent = `${String(Math.floor(secs / 60)).padStart(2, "0")}:${String(secs % 60).padStart(2, "0")}`;
+      }, 1000);
+    }
+    animRaf = requestAnimationFrame(tickAnim);
+  } else {
+    dctx.clearRect(0, 0, duneCanvas.width, duneCanvas.height);
   }
 }
 
-// Dragging along left/right edges
+// Drag along left/right edges
 let isDown = false, moved = false, startX = 0, startY = 0;
-pill.addEventListener("mousedown", (e) => {
-  isDown = true; moved = false;
-  startX = e.screenX; startY = e.screenY;
-});
-window.addEventListener("mousemove", (e) => {
-  if (!isDown) return;
-  if (Math.hypot(e.screenX - startX, e.screenY - startY) > 6) moved = true;
-});
+pill.addEventListener("mousedown", (e) => { isDown = true; moved = false; startX = e.screenX; startY = e.screenY; });
+window.addEventListener("mousemove", (e) => { if (isDown && Math.hypot(e.screenX - startX, e.screenY - startY) > 6) moved = true; });
 window.addEventListener("mouseup", (e) => {
   if (!isDown) return;
   isDown = false;
-  if (moved) {
-    window.tinyflow.pillDragEnd(e.screenX, e.screenY);
-  } else {
-    toggleDictation();
-  }
+  if (moved) window.tinyflow.pillDragEnd(e.screenX, e.screenY);
+  else toggleDictation();
 });
 
 // ==================== Official TinyASR v10 WASM Engine ====================
@@ -323,20 +368,13 @@ function toCleanArrayBuffer(data) {
 }
 
 function downsampleTo16k(input, inRate) {
-  if (inRate === 16000) {
-    const c = new Float32Array(input.length);
-    c.set(input);
-    return c;
-  }
+  if (inRate === 16000) { const c = new Float32Array(input.length); c.set(input); return c; }
   const ratio = inRate / 16000;
   const outLen = Math.max(1, Math.floor(input.length / ratio));
   const out = new Float32Array(outLen);
   for (let i = 0; i < outLen; i++) {
-    const pos = i * ratio;
-    const i0 = Math.floor(pos);
-    const i1 = Math.min(input.length - 1, i0 + 1);
-    const frac = pos - i0;
-    out[i] = input[i0] * (1 - frac) + input[i1] * frac;
+    const pos = i * ratio, i0 = Math.floor(pos), i1 = Math.min(input.length - 1, i0 + 1);
+    out[i] = input[i0] * (1 - (pos - i0)) + input[i1] * (pos - i0);
   }
   return out;
 }
@@ -347,9 +385,7 @@ async function initAsrWorker() {
   const vadBuf = await window.tinyflow.readModel("silero_vad.onnx");
   const paraBuf = await window.tinyflow.readModel("tinypar.tpar");
   if (!vadBuf) { window.tinyflow.log("ERR: missing silero_vad.onnx"); return false; }
-
-  const wasmBuf = (await window.tinyflow.readWasm("tinyasr-relaxed.wasm"))
-    || (await window.tinyflow.readWasm("tinyasr.wasm"));
+  const wasmBuf = (await window.tinyflow.readWasm("tinyasr-relaxed.wasm")) || (await window.tinyflow.readWasm("tinyasr.wasm"));
   if (!wasmBuf) { window.tinyflow.log("ERR: missing tinyasr.wasm"); return false; }
 
   worker = new Worker("asr-worker.js");
@@ -364,15 +400,12 @@ async function initAsrWorker() {
         for (const e of m.ev || []) {
           if (e.type === "commit") { committed.push(...(e.words || [])); partial = ""; }
           else if (e.type === "replace") { committed = [...(e.words || [])]; partial = ""; }
-          else if (e.type === "partial") {
-            partial = [joinWords(e.open || []), joinWords(e.tail || [])].filter(Boolean).join(" ");
-          }
+          else if (e.type === "partial") partial = [joinWords(e.open || []), joinWords(e.tail || [])].filter(Boolean).join(" ");
         }
       } else if (m.type === "stopped" && stopResolver) {
         stopResolver(); stopResolver = null;
       } else if (m.type === "error") {
         window.tinyflow.log("TinyASR ERR: " + m.message);
-        console.error("TinyASR error:", m.message);
         resolve(false);
       }
     };
@@ -388,8 +421,7 @@ function packForLang(lang) {
 }
 
 async function ensurePackLoaded(lang) {
-  const ok = await initAsrWorker();
-  if (!ok) return null;
+  if (!(await initAsrWorker())) return null;
   const pack = packForLang(lang);
   if (loadedPacks.has(pack)) return pack;
   const buf = await window.tinyflow.readModel(pack);
@@ -398,10 +430,7 @@ async function ensurePackLoaded(lang) {
     const prev = worker.onmessage;
     worker.onmessage = (ev) => {
       prev(ev);
-      if (ev.data.type === "loaded" && ev.data.file === pack) {
-        worker.onmessage = prev;
-        resolve();
-      }
+      if (ev.data.type === "loaded" && ev.data.file === pack) { worker.onmessage = prev; resolve(); }
     };
     worker.postMessage({ type: "model", file: pack, buf: toCleanArrayBuffer(buf) });
   });
@@ -410,39 +439,26 @@ async function ensurePackLoaded(lang) {
 
 async function startDictation() {
   committed = []; partial = ""; liveAmp = 0;
+  enhancer.reset();
   const pack = await ensurePackLoaded(config.lang);
-  if (!pack) {
-    window.tinyflow.openHub();
-    return;
-  }
+  if (!pack) { window.tinyflow.openHub(); return; }
 
   worker.postMessage({ type: "start", file: pack, lang: config.lang });
-
   mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
-  try {
-    audioCtx = new AudioContext({ sampleRate: 16000 });
-  } catch {
-    audioCtx = new AudioContext();
-  }
+  try { audioCtx = new AudioContext({ sampleRate: 16000 }); } catch { audioCtx = new AudioContext(); }
   await audioCtx.resume();
   const actualRate = audioCtx.sampleRate;
-  window.tinyflow.log("mic started rate=" + actualRate + " state=" + audioCtx.state);
+  window.tinyflow.log("mic started rate=" + actualRate + " (parallel VoiceEnhancer ON)");
 
   const src = audioCtx.createMediaStreamSource(mediaStream);
   processor = audioCtx.createScriptProcessor(2048, 1, 1);
-  let audioChunksSent = 0;
   processor.onaudioprocess = (e) => {
     if (state !== "listening") return;
-    const ch = e.inputBuffer.getChannelData(0);
-    let sum = 0;
-    for (let i = 0; i < ch.length; i++) sum += ch[i] * ch[i];
-    liveAmp = Math.sqrt(sum / ch.length) * 6.5;
-    const pcm16k = downsampleTo16k(ch, actualRate);
-    audioChunksSent++;
-    if (audioChunksSent === 1 || audioChunksSent % 15 === 0) {
-      window.tinyflow.log("audio chunk#" + audioChunksSent + " rms=" + liveAmp.toFixed(3));
-    }
-    worker.postMessage({ type: "audio", x: pcm16k }, [pcm16k.buffer]);
+    const pcm16k = downsampleTo16k(e.inputBuffer.getChannelData(0), actualRate);
+    // Parallel real-time DSP noise removal + AGC before TinyASR
+    const enhanced = enhancer.process(pcm16k);
+    liveAmp = enhanced.level;
+    worker.postMessage({ type: "audio", x: enhanced.pcm }, [enhanced.pcm.buffer]);
   };
   src.connect(processor);
   processor.connect(audioCtx.destination);
@@ -450,6 +466,7 @@ async function startDictation() {
 }
 
 async function stopAndRefine() {
+  const refineStartMs = performance.now();
   setUiState("refining");
   try { processor?.disconnect(); } catch {}
   try { mediaStream?.getTracks().forEach((t) => t.stop()); } catch {}
@@ -463,14 +480,19 @@ async function stopAndRefine() {
     setTimeout(resolve, 4000);
   });
 
+  const elapsedRefine = performance.now() - refineStartMs;
+  if (elapsedRefine < 280) {
+    await new Promise((r) => setTimeout(r, 280 - elapsedRefine));
+  }
+
   const raw = (joinWords(committed) || partial).trim();
   const refined = window.TinyFlowRefiner.refine(raw, config.style, config.autoGrammar);
   window.tinyflow.log("stop raw='" + raw + "' refined='" + refined + "'");
 
   if (refined) {
-    await window.tinyflow.deliverText({ text: refined, rawText: raw, lang: config.lang, style: config.style });
+    const res = await window.tinyflow.deliverText({ text: refined, rawText: raw, lang: config.lang, style: config.style });
     setUiState("done");
-    setTimeout(() => setUiState("idle"), 480);
+    setTimeout(() => setUiState("idle"), Math.min(720, (res?.durationMs || 720) * 0.65));
   } else {
     setUiState("idle");
   }
@@ -486,8 +508,7 @@ async function toggleDictation() {
   window.tinyflow.onConfigChanged((c) => { config = c; });
   window.tinyflow.onHotkeyToggle(() => toggleDictation());
   window.tinyflow.onModelsUpdated(() => { loadedPacks.clear(); });
-  // Pre-warm TinyASR WASM + English model in the background so first Alt press is instant!
-  setTimeout(() => ensurePackLoaded(config.lang).catch((e) => window.tinyflow.log("prewarm err: " + e)), 500);
+  setTimeout(() => ensurePackLoaded(config.lang).catch((e) => window.tinyflow.log("prewarm err: " + e)), 450);
 })();
 </script>
 </body>

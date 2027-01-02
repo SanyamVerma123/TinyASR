@@ -71,6 +71,7 @@ class TinyAsrEngine(
     private var recordedSamples = 0
     private var peakSample = 0f
     private var startTimeMs = 0L
+    private val voiceEnhancer = VoiceEnhancer(SAMPLE_RATE)
 
     private val committedWords = mutableListOf<JsonWord>()
     private var partialText: String = ""
@@ -181,6 +182,7 @@ class TinyAsrEngine(
         synchronized(fullAudioChunks) { fullAudioChunks.clear() }
         recordedSamples = 0
         peakSample = 0f
+        voiceEnhancer.reset()
         _livePartial.value = ""
         _liveAmplitude.value = 0f
 
@@ -245,19 +247,19 @@ class TinyAsrEngine(
                 val read = recorder.read(pcm16, 0, pcm16.size)
                 if (read <= 0) continue
 
-                var sumSq = 0.0
                 var localPeak = 0f
                 val chunk = FloatArray(read)
                 for (i in 0 until read) {
-                    val v = pcm16[i] / 32768.0f
-                    chunk[i] = v
-                    sumSq += (v * v)
-                    val av = abs(v)
+                    chunk[i] = pcm16[i] / 32768.0f
+                }
+                // Parallel DSP voice enhancer: 80Hz high-pass + adaptive noise gate + gentle AGC
+                val enhancedLevel = voiceEnhancer.processInPlace(chunk, read)
+                for (i in 0 until read) {
+                    val av = abs(chunk[i])
                     if (av > localPeak) localPeak = av
                 }
                 if (localPeak > peakSample) peakSample = localPeak
-                val rms = sqrt(sumSq / read).toFloat()
-                _liveAmplitude.value = (rms * 5.0f).coerceIn(0f, 1f)
+                _liveAmplitude.value = enhancedLevel
 
                 synchronized(fullAudioChunks) {
                     fullAudioChunks.add(chunk)
